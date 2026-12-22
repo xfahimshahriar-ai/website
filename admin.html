@@ -1,157 +1,188 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel — Fahim Shahriar</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
-  <link href="https://fonts.maateen.me/kalpurush/font.css" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
-  <link rel="stylesheet" href="css/admin.css" />
-  <script src="js/db-client.js"></script>
-  <script src="js/admin.js" defer></script>
-</head>
-<body class="admin-body">
-  <!-- Login Screen -->
-  <div id="loginScreen" class="login-screen">
-    <div class="login-card">
-      <div class="login-header">
-        <img src="https://res.cloudinary.com/ltd7gw9d/image/upload/fahim200KB.png?auto=format&fit=crop&w=80&q=85" alt="Fahim Shahriar" class="login-avatar" />
-        <h1>Admin Control Center</h1>
-        <p>Fahim Shahriar — Content & Data Management</p>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <title>Console — Fahim Shahriar</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="css/admin.css" />
+    <script type="module" src="js/admin.js"></script>
+  </head>
+
+  <body class="admin-body">
+    <!-- Auth / Google Login Screen -->
+    <div id="loginScreen" class="login-screen">
+      <div class="login-card">
+        <p class="eyebrow">Firebase Admin</p>
+        <h1 class="login-title">Content &amp; Resource Console</h1>
+        <p class="login-desc">
+          Sign in with your authorized Google account to manage PDF notes, gallery photos, projects, blog articles, messages, and bookings in Firestore.
+        </p>
+
+        <div id="loginError" class="inline-alert error" hidden></div>
+        <div id="loginLoading" class="inline-alert info" hidden>Checking session...</div>
+
+        <button type="button" class="btn btn-primary btn-full" id="googleSignInBtn">
+          Sign in with Google
+        </button>
+
+        <div class="login-footer-row">
+          <a href="/" class="muted-link">← Back to website</a>
+          <span class="muted-meta">Authorized access only</span>
+        </div>
       </div>
-      <form id="loginForm" class="login-form">
-        <div class="login-field">
-          <label for="loginEmail">Admin Email</label>
-          <input type="email" id="loginEmail" placeholder="admin@fahimshahriar.com.bd" required autocomplete="email" />
-        </div>
-        <div class="login-field">
-          <label for="loginPassword">Security Password</label>
-          <input type="password" id="loginPassword" placeholder="Enter password" required autocomplete="current-password" />
-        </div>
-        <div id="loginError" class="login-error" style="display:none;"></div>
-        <button type="submit" class="btn btn-primary login-btn" id="loginSubmitBtn">Access Admin Panel →</button>
-        <a href="index.html" class="login-back-link">← Back to website</a>
-      </form>
     </div>
-  </div>
 
-  <!-- Admin Dashboard -->
-  <div id="adminDashboard" class="admin-dashboard" style="display:none;">
-    <header class="admin-header">
-      <div class="admin-header-left">
-        <img src="https://res.cloudinary.com/ltd7gw9d/image/upload/fahim200KB.png?auto=format&fit=crop&w=40&q=85" alt="" class="admin-header-avatar" />
-        <div>
-          <strong>Admin Control Panel</strong>
-          <span id="adminUserEmail" class="admin-user-email"></span>
+    <!-- Admin Dashboard -->
+    <div id="adminDashboard" class="admin-shell" hidden>
+      <header class="admin-topbar">
+        <div class="topbar-left">
+          <button type="button" class="icon-btn mobile-nav-btn" id="sidebarToggleBtn" aria-label="Toggle menu">☰</button>
+          <span class="topbar-brand">Admin Console</span>
+          <span class="topbar-user" id="adminUserEmail"></span>
         </div>
+        <div class="topbar-right">
+          <button type="button" class="btn btn-secondary btn-sm" id="seedDataBtn" title="Import starter content into empty Firestore collections">Seed Starter Data</button>
+          <a href="/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">View Site</a>
+          <button type="button" class="icon-btn" id="adminThemeBtn" aria-label="Toggle theme">☾</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="logoutBtn">Sign out</button>
+        </div>
+      </header>
+
+      <div class="admin-workspace">
+        <aside class="admin-sidebar" id="adminSidebar" aria-label="Collections">
+          <div class="sidebar-group-label">Library &amp; Content</div>
+          <button type="button" class="sidebar-btn active" data-section="resources">PDFs &amp; Resources</button>
+          <button type="button" class="sidebar-btn" data-section="gallery_photos">Gallery Photos</button>
+          <button type="button" class="sidebar-btn" data-section="projects">Projects</button>
+          <button type="button" class="sidebar-btn" data-section="blog_posts">Blog &amp; Notes</button>
+          <button type="button" class="sidebar-btn" data-section="services">Services</button>
+          <button type="button" class="sidebar-btn" data-section="achievements">Achievements</button>
+          <button type="button" class="sidebar-btn" data-section="testimonials">Testimonials</button>
+          <button type="button" class="sidebar-btn" data-section="cvs">CV Documents</button>
+
+          <div class="sidebar-divider"></div>
+          <div class="sidebar-group-label">Inbox</div>
+          <button type="button" class="sidebar-btn" data-section="messages">Messages</button>
+          <button type="button" class="sidebar-btn" data-section="bookings">Bookings</button>
+
+          <div class="sidebar-divider"></div>
+          <div class="sidebar-group-label">Configuration</div>
+          <button type="button" class="sidebar-btn" data-section="settings">Media Upload Settings</button>
+        </aside>
+
+        <main class="admin-main">
+          <!-- KPI Strip -->
+          <div class="kpi-strip">
+            <button type="button" class="kpi-card" data-jump="resources">
+              <span class="kpi-num tabular-nums" id="kpiResources">—</span>
+              <span class="kpi-label">Resources &amp; PDFs</span>
+            </button>
+            <button type="button" class="kpi-card" data-jump="gallery_photos">
+              <span class="kpi-num tabular-nums" id="kpiGallery">—</span>
+              <span class="kpi-label">Gallery Photos</span>
+            </button>
+            <button type="button" class="kpi-card" data-jump="projects">
+              <span class="kpi-num tabular-nums" id="kpiProjects">—</span>
+              <span class="kpi-label">Projects</span>
+            </button>
+            <button type="button" class="kpi-card" data-jump="messages">
+              <span class="kpi-num tabular-nums" id="kpiMessages">—</span>
+              <span class="kpi-label">Messages</span>
+            </button>
+            <button type="button" class="kpi-card" data-jump="bookings">
+              <span class="kpi-num tabular-nums" id="kpiBookings">—</span>
+              <span class="kpi-label">Bookings</span>
+            </button>
+          </div>
+
+          <!-- Content Header -->
+          <div class="panel-header" id="panelHeader">
+            <div>
+              <h2 class="panel-title" id="panelTitle">PDFs &amp; Resources</h2>
+              <p class="panel-meta tabular-nums" id="panelMeta">0 items</p>
+            </div>
+            <div class="panel-actions" id="panelActions">
+              <input type="search" id="adminSearchInput" class="search-input" placeholder="Filter rows..." aria-label="Filter rows" />
+              <button type="button" class="btn btn-secondary btn-sm" id="adminRefreshBtn">Refresh</button>
+              <button type="button" class="btn btn-primary btn-sm" id="adminAddBtn">+ Add New</button>
+            </div>
+          </div>
+
+          <!-- Table / Settings Container -->
+          <div id="tableView" class="table-surface">
+            <div class="table-empty">Loading from Firestore...</div>
+          </div>
+
+          <section id="settingsView" class="settings-surface" hidden>
+            <h3 class="settings-heading">Direct Image Upload Setup</h3>
+            <p class="settings-desc">
+              Firestore documents have a 1 MB limit, so uploaded photos are automatically compressed to WebP in your browser and sent directly to your chosen media host. Only the resulting HTTPS URL is stored in Firestore.
+            </p>
+
+            <form id="mediaSettingsForm" class="settings-form">
+              <div class="form-field">
+                <label for="uploadProvider">Upload Provider</label>
+                <select id="uploadProvider">
+                  <option value="cloudinary">Cloudinary (Recommended — Free Unsigned Preset)</option>
+                  <option value="firebase_storage">Firebase Storage (if enabled in Firebase Console)</option>
+                  <option value="url_only">URL Paste Only (No direct upload)</option>
+                </select>
+              </div>
+
+              <div id="cloudinaryFields" class="settings-group">
+                <div class="form-field">
+                  <label for="cloudinaryCloudName">Cloudinary Cloud Name</label>
+                  <input type="text" id="cloudinaryCloudName" placeholder="ltd7gw9d" />
+                </div>
+                <div class="form-field">
+                  <label for="cloudinaryUploadPreset">Unsigned Upload Preset Name</label>
+                  <input type="text" id="cloudinaryUploadPreset" placeholder="e.g. fahim_unsigned" />
+                  <span class="field-hint">
+                    Cloudinary Dashboard → Settings → Upload → Upload presets → Add upload preset → Signing Mode: <strong>Unsigned</strong> → Save, then paste only the preset name here (no API secret needed).
+                  </span>
+                </div>
+              </div>
+
+              <div id="firebaseStorageNote" class="inline-alert info" hidden>
+                To use Firebase Storage directly, open Firebase Console → Storage → Get Started, then configure Storage rules to allow authenticated admin writes under <code>/uploads/**</code>.
+              </div>
+
+              <div id="settingsStatus" class="inline-alert" hidden></div>
+
+              <div>
+                <button type="submit" class="btn btn-primary" id="saveSettingsBtn">Save Upload Settings</button>
+              </div>
+            </form>
+          </section>
+        </main>
       </div>
-      <div class="admin-header-right">
-        <a href="index.html" class="admin-header-link" target="_blank" rel="noopener">🌐 View Site</a>
-        <button class="admin-header-link" id="adminThemeToggle" title="Toggle Dark/Light Mode">☾</button>
-        <button class="admin-header-link logout" id="logoutBtn">Logout</button>
-      </div>
-    </header>
-
-    <div class="admin-layout">
-      <!-- Sidebar -->
-      <nav class="admin-sidebar" id="adminSidebar">
-        <div class="admin-sidebar-section-title">CONTENT TABLES</div>
-        <button class="admin-nav-btn active" data-table="blog_posts">✍️ Blog Posts</button>
-        <button class="admin-nav-btn" data-table="projects">🚀 Projects</button>
-        <button class="admin-nav-btn" data-table="services">💼 Services</button>
-        <button class="admin-nav-btn" data-table="achievements">🏆 Achievements</button>
-        <button class="admin-nav-btn" data-table="testimonials">💬 Testimonials</button>
-        <button class="admin-nav-btn" data-table="gallery_photos">🖼️ Gallery</button>
-        <button class="admin-nav-btn" data-table="cvs">📄 CVs</button>
-        <div class="admin-nav-divider"></div>
-        <div class="admin-sidebar-section-title">CLIENT INQUIRIES</div>
-        <button class="admin-nav-btn" data-table="messages">✉️ Messages</button>
-        <button class="admin-nav-btn" data-table="bookings">📅 Bookings</button>
-      </nav>
-
-      <!-- Content Area -->
-      <main class="admin-content" id="adminContent">
-        <!-- Quick Stats Overview -->
-        <div class="admin-stats-grid" id="adminStatsGrid">
-          <div class="admin-stat-card" data-table="blog_posts">
-            <div class="stat-card-icon">✍️</div>
-            <div>
-              <div class="stat-card-num" id="statCountBlogs">—</div>
-              <div class="stat-card-label">Blog Posts</div>
-            </div>
-          </div>
-          <div class="admin-stat-card" data-table="projects">
-            <div class="stat-card-icon">🚀</div>
-            <div>
-              <div class="stat-card-num" id="statCountProjects">—</div>
-              <div class="stat-card-label">Projects</div>
-            </div>
-          </div>
-          <div class="admin-stat-card" data-table="services">
-            <div class="stat-card-icon">💼</div>
-            <div>
-              <div class="stat-card-num" id="statCountServices">—</div>
-              <div class="stat-card-label">Services</div>
-            </div>
-          </div>
-          <div class="admin-stat-card" data-table="messages">
-            <div class="stat-card-icon">✉️</div>
-            <div>
-              <div class="stat-card-num" id="statCountMessages">—</div>
-              <div class="stat-card-label">Messages</div>
-            </div>
-          </div>
-          <div class="admin-stat-card" data-table="bookings">
-            <div class="stat-card-icon">📅</div>
-            <div>
-              <div class="stat-card-num" id="statCountBookings">—</div>
-              <div class="stat-card-label">Bookings</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="admin-content-header">
-          <div class="admin-title-wrap">
-            <h2 id="adminTableTitle">Blog Posts</h2>
-            <span id="adminTableCountBadge" class="admin-count-badge">Loading...</span>
-          </div>
-          <div class="admin-header-actions">
-            <div class="admin-search-wrap">
-              <input type="search" id="adminSearchInput" placeholder="Filter rows..." aria-label="Search rows" />
-            </div>
-            <button class="admin-tool-btn" id="adminRefreshBtn" title="Reload from Database">↻ Refresh</button>
-            <button class="btn btn-primary admin-add-btn" id="adminAddBtn">+ Add New</button>
-          </div>
-        </div>
-        <div id="adminTableWrap" class="admin-table-wrap">
-          <div class="admin-loading">Loading...</div>
-        </div>
-      </main>
     </div>
-  </div>
 
-  <!-- Edit/Create Modal -->
-  <div class="admin-modal" id="adminModal" aria-hidden="true">
-    <div class="admin-modal-overlay" id="adminModalOverlay"></div>
-    <div class="admin-modal-box">
-      <div class="admin-modal-header">
-        <h3 id="adminModalTitle">Add New</h3>
-        <button class="admin-modal-close" id="adminModalClose">×</button>
-      </div>
-      <form id="adminForm" class="admin-form">
-        <div id="adminFormFields"></div>
-        <div class="admin-form-actions" id="adminFormActions">
-          <button type="button" class="btn btn-secondary" id="adminCancelBtn">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="adminSaveBtn">Save</button>
+    <!-- Add / Edit / Detail Modal -->
+    <div class="modal-backdrop" id="editorModal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="editorModalTitle">
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h3 id="editorModalTitle">Add Item</h3>
+          <button type="button" class="icon-btn" id="editorModalClose" aria-label="Close">×</button>
         </div>
-      </form>
+        <form id="editorForm" class="modal-body" novalidate>
+          <div id="editorFields" class="editor-fields"></div>
+          <div id="editorError" class="inline-alert error" hidden></div>
+          <div class="modal-footer" id="editorFooter">
+            <button type="button" class="btn btn-secondary" id="editorCancelBtn">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="editorSaveBtn">Save to Firestore</button>
+          </div>
+        </form>
+      </div>
     </div>
-  </div>
 
-  <!-- Mobile sidebar toggle -->
-  <button class="admin-sidebar-toggle" id="sidebarToggle">☰ Menu</button>
-</body>
+    <div class="admin-toast" id="adminToast" role="status" aria-live="polite"></div>
+  </body>
 </html>

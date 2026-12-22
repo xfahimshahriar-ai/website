@@ -1,1404 +1,927 @@
 /* ============================================================
-   FAHIM SHAHRIAR — WEBSITE MAIN SCRIPT
-   Data source: Google Database (Google Sheets)
+   FAHIM SHAHRIAR — MAIN FRONTEND APPLICATION (Firebase-backed)
    ============================================================ */
 
-let db = null;
+import {
+  fetchPublishedCollection,
+  submitContactMessage,
+  submitServiceBooking,
+  INITIAL_SEED_DATA
+} from './firebase-db.js';
 
-/* ---- GOOGLE APPS SCRIPT / SHEET DATA INTEGRATION ---- */
-let GOOGLE_SCRIPT_BASE_URL = 'https://script.google.com/macros/s/AKfycbwFIJVTNzF50zCcv6Ppk2n041_tXHFEWcKM1ouSQsCQ-HzcNUkjUTjNvesNnN_KZ38ovg/exec';
+const state = {
+  resources: [],
+  gallery: [],
+  projects: [],
+  blogs: [],
+  services: [],
+  achievements: [],
+  testimonials: [],
+  cvs: [],
+  filters: {
+    resource: 'All',
+    resourceQuery: '',
+    gallery: 'All',
+    project: 'All'
+  },
+  galleryLimit: 6,
+  lightboxItems: [],
+  lightboxIndex: 0,
+  selectedService: null,
+  activeShareUrl: ''
+};
 
-async function initScriptConfig() {
-  try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
-    if (res.ok) {
-      const cfg = await res.json();
-      if (cfg && cfg.googleScriptUrl) {
-        GOOGLE_SCRIPT_BASE_URL = cfg.googleScriptUrl;
-      }
-    }
-  } catch (e) {}
+function esc(val) {
+  return String(val ?? '').replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
 }
 
-async function fetchFromGoogleSheet(sheetName) {
-  try {
-    // Prefer server-side proxy to prevent CORS issues and HTML redirect errors
-    const res = await fetch(`/api/sheet-proxy?sheet=${encodeURIComponent(sheetName)}`, {
-      method: 'GET',
-      headers: { 'Accept': 'application/json' }
-    });
-    if (!res.ok) return null;
-    const text = await res.text();
-    if (!text || text.trim().startsWith('<')) {
-      // Returned HTML instead of JSON
-      return null;
-    }
-    const data = JSON.parse(text);
-    if (data && !data.error && Array.isArray(data)) {
-      return data;
-    }
-  } catch (err) {
-    // Quietly fallback to local store/cache without throwing
-  }
-  return null;
+function safeUrl(val) {
+  const s = String(val ?? '').trim();
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
 }
 
-
-/* ---- UTILITY HELPERS ---- */
-function escapeHtml(value){
-  return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+function showToast(message) {
+  const el = document.getElementById('siteToast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => el.classList.remove('show'), 2800);
 }
 
-function openExternalUrl(url) {
-  if (!url) return;
-  const a = document.createElement('a');
-  a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-}
-
-function formatDateValue(val) {
-  if (!val) return 'Today';
-  const str = String(val).trim();
-  const iso = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (iso) return `${iso[3].padStart(2,'0')}-${iso[2].padStart(2,'0')}-${iso[1]}`;
-  const parsed = new Date(str);
-  if (!isNaN(parsed.getTime()) && parsed.getFullYear() > 1990)
-    return `${String(parsed.getDate()).padStart(2,'0')}-${String(parsed.getMonth()+1).padStart(2,'0')}-${parsed.getFullYear()}`;
-  return str;
-}
-
-function toggleCardDesc(btn, evt) {
-  if (evt) { evt.preventDefault?.(); evt.stopPropagation?.(); }
-  const c = btn?.closest('.expandable-desc'); if (!c) return;
-  const full = c.querySelector('.desc-full'); const dots = c.querySelector('.desc-dots');
-  const exp = btn.getAttribute('aria-expanded') === 'true';
-  if (exp) { if(full) full.style.display='none'; if(dots) dots.style.display='inline'; btn.textContent='See more'; btn.setAttribute('aria-expanded','false'); }
-  else { if(full) full.style.display='inline'; if(dots) dots.style.display='none'; btn.textContent='See less'; btn.setAttribute('aria-expanded','true'); }
-}
-window.toggleCardDesc = toggleCardDesc;
-
-function formatTruncatedDesc(text, cutAt = 22, threshold = 30) {
-  const str = String(text || '').trim();
-  if (!str) return '';
-  const words = str.split(/\s+/).filter(Boolean);
-  if (words.length <= threshold) return `<p class="card-desc">${escapeHtml(str)}</p>`;
-  return `<p class="card-desc expandable-desc"><span class="desc-short">${escapeHtml(words.slice(0, cutAt).join(' '))}</span><span class="desc-dots">...</span><span class="desc-full" style="display:none;"> ${escapeHtml(words.slice(cutAt).join(' '))}</span><button type="button" class="desc-toggle-btn" aria-expanded="false" onclick="toggleCardDesc(this, event)">See more</button></p>`;
-}
-
-function applyGlobalDescriptionTruncation() {
-  const candidates = document.querySelectorAll(`
-    main p:not(.expandable-desc):not(.desc-short):not(.desc-full),
-    .journey-desc:not(.expandable-desc),
-    .timeline-content p:not(.expandable-desc),
-    .about-grid p:not(.expandable-desc),
-    .bio-desc:not(.expandable-desc),
-    .faq-answer p:not(.expandable-desc)
-  `);
-
-  candidates.forEach(el => {
-    if (el.closest('form') || el.closest('.modal') || el.closest('button') || el.closest('a') || el.closest('.search-box') || el.querySelector('button, a, input, select, textarea')) return;
-    const text = el.textContent || '';
-    const words = text.trim().split(/\s+/).filter(Boolean);
-    if (words.length > 30) {
-      const shortText = words.slice(0, 22).join(' ');
-      const restText = words.slice(22).join(' ');
-      el.classList.add('expandable-desc');
-      el.innerHTML = `<span class="desc-short">${escapeHtml(shortText)}</span><span class="desc-dots">...</span><span class="desc-full" style="display:none;"> ${escapeHtml(restText)}</span><button type="button" class="desc-toggle-btn" aria-expanded="false" onclick="toggleCardDesc(this, event)">See more</button>`;
-    }
+function attachImageFallbacks(root = document) {
+  root.querySelectorAll('img[data-fallback-label]').forEach((img) => {
+    if (img.dataset.bound) return;
+    img.dataset.bound = '1';
+    img.addEventListener('error', () => {
+      const label = img.dataset.fallbackLabel || img.alt || 'Image unavailable';
+      const fallback = document.createElement('div');
+      fallback.className = 'img-fallback';
+      fallback.textContent = label;
+      img.replaceWith(fallback);
+    }, { once: true });
   });
 }
-window.applyGlobalDescriptionTruncation = applyGlobalDescriptionTruncation;
 
-/* ---- SECTION LOADER ---- */
-async function loadSections(){
-  const slots = [...document.querySelectorAll('[data-section]')];
-  for (const slot of slots) {
-    const name = slot.dataset.section;
-    try {
-      const r = await fetch(`sections/${name}.html`, { cache:'no-store' });
-      if (!r.ok) throw new Error(`Section not found: ${name}`);
-      slot.outerHTML = await r.text();
-    } catch(err) {
-      console.warn(`Skipping section: ${name}`, err);
-      slot.innerHTML = '<div style="padding:40px;text-align:center;color:#999;">Section not available</div>';
-    }
-  }
-  applyGlobalDescriptionTruncation();
+/* ---- THEME & NAVIGATION ---- */
+function initTheme() {
+  const saved = localStorage.getItem('fahim-theme') || 'light';
+  document.documentElement.setAttribute('data-theme', saved);
+
+  document.getElementById('themeToggleBtn')?.addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme');
+    const next = current === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('fahim-theme', next);
+  });
 }
 
-/* ---- SEARCH SYSTEM ---- */
-let searchItems = [];
-function highlightMatch(text, query) {
-  if (!text) return '';
-  const str = String(text); if (!query) return escapeHtml(str);
-  const terms = query.trim().split(/\s+/).filter(Boolean).map(t => t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
-  if (!terms.length) return escapeHtml(str);
-  const regex = new RegExp(`(${terms.join('|')})`,'gi');
-  const testR = new RegExp(`^(?:${terms.join('|')})$`,'i');
-  return str.split(regex).map(p => testR.test(p) ? `<mark>${escapeHtml(p)}</mark>` : escapeHtml(p)).join('');
-}
-function getSnippet(text, query) {
-  if (!text) return '';
-  const str = String(text).trim();
-  if (str.length <= 130) return highlightMatch(str, query);
-  const lower = str.toLowerCase(); const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  let idx = lower.indexOf(words[0] || query.trim().toLowerCase());
-  if (idx === -1) return highlightMatch(str.slice(0,120)+'...', query);
-  const s = Math.max(0, idx-40); const e = Math.min(str.length, idx+80);
-  return highlightMatch((s>0?'...':'')+str.slice(s,e)+(e<str.length?'...':''), query);
-}
-function buildSearchIndex() {
-  const items = []; let c = 0;
-  document.querySelectorAll('main section').forEach(section => {
-    const secId = section.id || '';
-    const eyebrow = section.querySelector('.eyebrow')?.textContent.trim() || '';
-    const heading = section.querySelector('.section-head h4, .section-head h2')?.textContent.trim() || '';
-    const sName = eyebrow || heading || secId || 'Section';
-    section.querySelectorAll('.card').forEach(card => {
-      c++; if (!card.id) card.id = `card-${secId}-${c}`;
-      const t = card.querySelector('h3, h4')?.textContent.trim() || '';
-      const txt = card.querySelector('p')?.textContent.trim() || '';
-      if (t || txt) items.push({id:card.id, title:t||sName, text:txt, meta:sName, sectionId:secId});
+function initNavigation() {
+  const menuBtn = document.getElementById('mobileMenuBtn');
+  const nav = document.getElementById('primaryNav');
+  menuBtn?.addEventListener('click', () => {
+    const open = nav.classList.toggle('open');
+    menuBtn.setAttribute('aria-expanded', String(open));
+  });
+  nav?.querySelectorAll('a').forEach((link) => {
+    link.addEventListener('click', () => {
+      nav.classList.remove('open');
+      menuBtn?.setAttribute('aria-expanded', 'false');
     });
-    if (secId === 'journey') {
-      section.querySelectorAll('.info-row').forEach(row => {
-        c++; if (!row.id) row.id = `journey-${c}`;
-        const t = row.querySelector('b')?.textContent.trim() || '';
-        const txt = row.querySelector('.muted, span')?.textContent.trim() || '';
-        if (t || txt) items.push({id:row.id, title:t||'Milestone', text:txt, meta:'Journey', sectionId:'journey'});
+  });
+
+  const sections = ['home', 'resources', 'gallery', 'projects', 'contact']
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (!entry.isIntersecting) return;
+      const id = entry.target.id;
+      document.querySelectorAll('.nav-link, .mobile-tab').forEach((a) => {
+        a.classList.toggle('active', a.getAttribute('href') === `#${id}`);
       });
+    });
+  }, { rootMargin: '-40% 0px -50% 0px' });
+
+  sections.forEach((sec) => observer.observe(sec));
+
+  // Scroll progress bar & back-to-top button
+  const progressBar = document.getElementById('scrollProgress');
+  const topBtn = document.getElementById('topBtn');
+  window.addEventListener('scroll', () => {
+    const scrollTop = window.scrollY || document.documentElement.scrollTop;
+    const docHeight = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+    if (progressBar) {
+      const pct = docHeight > 0 ? Math.min(100, (scrollTop / docHeight) * 100) : 0;
+      progressBar.style.width = `${pct}%`;
     }
-  });
-  document.querySelectorAll('#blogGrid .blog-card').forEach(card => {
-    c++; if (!card.id) card.id = `blog-${c}`;
-    items.push({id:card.id, title:card.querySelector('h4,h3')?.textContent.trim()||'', text:card.querySelector('p')?.textContent.trim()||'', meta:'Blog', sectionId:'blog'});
-  });
-  document.querySelectorAll('#galleryGrid .gallery-item').forEach(item => {
-    c++; if (!item.id) item.id = `gallery-${c}`;
-    items.push({id:item.id, title:item.querySelector('.gallery-caption')?.textContent.trim()||'Photo', text:'Gallery photo', meta:'Gallery', sectionId:'gallery'});
-  });
-  document.querySelectorAll('#projectsGrid .project-card').forEach(card => {
-    c++; if (!card.id) card.id = `project-${c}`;
-    items.push({id:card.id, title:card.querySelector('h4,h3')?.textContent.trim()||'Project', text:card.querySelector('p')?.textContent.trim()||'', meta:'Projects', sectionId:'projects'});
-  });
-  document.querySelectorAll('#servicesGrid .service-card').forEach(card => {
-    c++; if (!card.id) card.id = `service-${c}`;
-    items.push({id:card.id, title:card.querySelector('h4,h3')?.textContent.trim()||'Service', text:card.querySelector('p')?.textContent.trim()||'', meta:'Services', sectionId:'services'});
-  });
-  document.querySelectorAll('#testimonialsGrid .testimonial-card').forEach(card => {
-    c++; if (!card.id) card.id = `testimonial-${c}`;
-    items.push({id:card.id, title:card.querySelector('b')?.textContent.trim()||'', text:card.querySelector('.card-desc')?.textContent.trim()||'', meta:'Testimonials', sectionId:'testimonials'});
-  });
-  searchItems = items;
-}
-window.updateSearchIndex = buildSearchIndex;
+    if (topBtn) {
+      topBtn.classList.toggle('show', scrollTop > 420);
+    }
+  }, { passive: true });
+  topBtn?.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
 
-function renderSearch(query) {
-  const sr = document.getElementById('searchResults'); if (!sr) return;
-  const q = String(query||'').trim().toLowerCase();
-  if (!q) { sr.innerHTML = '<div class="search-empty">Search blogs, projects, services and more.</div>'; return; }
-  if (!searchItems.length) buildSearchIndex();
-  const words = q.split(/\s+/).filter(Boolean);
-  const matches = searchItems.map(item => {
-    let s = 0; const t = item.title.toLowerCase(), tx = item.text.toLowerCase(), m = item.meta.toLowerCase();
-    if (t===q) s+=100; else if (t.includes(q)) s+=60;
-    if (m.includes(q)) s+=35; if (tx.includes(q)) s+=25;
-    if (words.length>1) words.forEach(w => { if(t.includes(w)) s+=20; if(tx.includes(w)) s+=10; });
-    return {item, s};
-  }).filter(e => e.s > 0).sort((a,b) => b.s-a.s).map(e => e.item);
-  if (!matches.length) { sr.innerHTML = `<div class="search-empty">No matches for "<b>${escapeHtml(query)}</b>".</div>`; return; }
-  sr.innerHTML = matches.slice(0,12).map(item => `<div class="search-result" data-target-id="${escapeHtml(item.id)}" role="button" tabindex="0"><span class="search-result-meta">${escapeHtml(item.meta)}</span><strong class="search-result-title">${highlightMatch(item.title,q)}</strong><span class="search-snippet">${getSnippet(item.text,q)}</span></div>`).join('');
-}
-
-function initSearch() {
-  const btn = document.getElementById('searchBtn'); const box = document.getElementById('searchBox');
-  const close = document.getElementById('closeSearch'); const input = document.getElementById('siteSearch');
-  const results = document.getElementById('searchResults');
-  if (!btn || !box || !input || !results) return;
-  btn.addEventListener('click', () => { const o = box.classList.toggle('open'); btn.classList.toggle('active',o); if(o){input.focus(); renderSearch(input.value);} });
-  close?.addEventListener('click', () => { box.classList.remove('open'); btn.classList.remove('active'); });
-  input.addEventListener('input', () => renderSearch(input.value));
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='k') { e.preventDefault(); box.classList.add('open'); btn.classList.add('active'); input.focus(); renderSearch(input.value); }
-    if (e.key==='Escape') { box.classList.remove('open'); btn.classList.remove('active'); }
-  });
-  document.addEventListener('click', (e) => { if (!e.target.closest('.search-wrap')) { box.classList.remove('open'); btn.classList.remove('active'); } });
-  results.addEventListener('click', (e) => {
-    const card = e.target.closest('.search-result'); if (!card) return;
-    const el = document.getElementById(card.dataset.targetId); if (!el) return;
-    box.classList.remove('open'); btn.classList.remove('active');
-    el.scrollIntoView({behavior:'smooth',block:'center'});
-    el.classList.remove('search-hit'); void el.offsetWidth; el.classList.add('search-hit');
-    setTimeout(() => el.classList.remove('search-hit'), 2500);
-  });
-  buildSearchIndex();
-}
-
-/* ---- UI: MENU, THEME, TOP BTN, SCROLL, NAV (WEB & MOBILE) ---- */
-function initUI() {
-  const menuBtn = document.getElementById('menuBtn');
-  const navLinks = document.getElementById('navLinks');
-  const backdrop = document.getElementById('mobileNavBackdrop');
+  // Floating multi-channel chat speed-dial
+  const chatWrap = document.getElementById('floatingChatContainer');
   const chatTrigger = document.getElementById('floatingChatTrigger');
-  const chatDial = document.getElementById('chatSpeedDial');
-
-  function openMenu() {
-    navLinks?.classList.add('open');
-    backdrop?.classList.add('open');
-    document.body.classList.add('mobile-nav-open');
-    if (menuBtn) {
-      menuBtn.classList.add('active');
-      menuBtn.textContent = '✕';
-      menuBtn.setAttribute('aria-expanded', 'true');
-    }
-  }
-
-  function closeMenu() {
-    navLinks?.classList.remove('open');
-    backdrop?.classList.remove('open');
-    document.body.classList.remove('mobile-nav-open');
-    if (menuBtn) {
-      menuBtn.classList.remove('active');
-      menuBtn.textContent = '☰';
-      menuBtn.setAttribute('aria-expanded', 'false');
-    }
-  }
-
-  function closeChatDial() {
-    if (chatDial && chatTrigger) {
-      chatDial.classList.remove('open');
-      chatTrigger.classList.remove('active');
-      chatTrigger.setAttribute('aria-expanded', 'false');
-    }
-  }
-
-  if (menuBtn && navLinks) {
-    menuBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      navLinks.classList.contains('open') ? closeMenu() : openMenu();
-    });
-    backdrop?.addEventListener('click', closeMenu);
-    document.addEventListener('click', (e) => {
-      if (navLinks.classList.contains('open') && !navLinks.contains(e.target) && !menuBtn.contains(e.target)) {
-        closeMenu();
-      }
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && navLinks.classList.contains('open')) {
-        closeMenu();
-      }
-    });
-  }
-
-  // Active section mapping for Top Nav (Web) and Bottom Dock (Mobile)
-  const topNavMap = {
-    home: 'home',
-    about: 'about',
-    journey: 'about',
-    achievements: 'about',
-    cv: 'about',
-    gallery: 'gallery',
-    blog: 'blog',
-    projects: 'projects',
-    services: 'services',
-    testimonials: 'services',
-    contact: 'contact'
-  };
-
-  const bottomNavMap = {
-    home: 'home',
-    about: 'home',
-    journey: 'home',
-    achievements: 'home',
-    cv: 'home',
-    gallery: 'gallery',
-    blog: 'blog',
-    projects: 'projects',
-    services: 'projects',
-    testimonials: 'projects',
-    contact: 'contact'
-  };
-
-  function setActiveNav(sectionId) {
-    const topTarget = topNavMap[sectionId] || sectionId;
-    const bottomTarget = bottomNavMap[sectionId] || sectionId;
-
-    document.querySelectorAll('.nav-links a').forEach(a => {
-      const href = a.getAttribute('href');
-      a.classList.toggle('active', href === `#${topTarget}`);
-    });
-
-    document.querySelectorAll('.mobile-bottom-link').forEach(a => {
-      const href = a.getAttribute('href');
-      a.classList.toggle('active', href === `#${bottomTarget}`);
-    });
-  }
-
-  // Smooth scroll handler for any navigation anchor
-  function scrollToTarget(targetId) {
-    const targetEl = document.getElementById(targetId);
-    if (!targetEl) return;
-
-    closeMenu();
-    closeChatDial();
-    setActiveNav(targetId);
-
-    const header = document.querySelector('.header');
-    const headerHeight = header ? header.offsetHeight : 65;
-    const targetY = targetEl.getBoundingClientRect().top + window.pageYOffset - (headerHeight - 2);
-
-    window.scrollTo({
-      top: Math.max(0, targetY),
-      behavior: 'smooth'
-    });
-
-    if (history.pushState) {
-      history.pushState(null, '', `#${targetId}`);
-    }
-  }
-
-  // Attach click listeners to desktop/drawer nav links
-  document.querySelectorAll('.nav-links a').forEach(a => {
-    a.addEventListener('click', (e) => {
-      const href = a.getAttribute('href');
-      if (href && href.startsWith('#')) {
-        e.preventDefault();
-        scrollToTarget(href.slice(1));
-      } else {
-        closeMenu();
-      }
-    });
+  chatTrigger?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isOpen = chatWrap.classList.toggle('open');
+    chatTrigger.setAttribute('aria-expanded', String(isOpen));
   });
-
-  // Attach click listeners to mobile bottom dock links
-  document.querySelectorAll('.mobile-bottom-link').forEach(link => {
-    link.addEventListener('click', (e) => {
-      const href = link.getAttribute('href');
-      if (href && href.startsWith('#')) {
-        e.preventDefault();
-        scrollToTarget(href.slice(1));
-      }
-    });
+  document.addEventListener('click', (e) => {
+    if (chatWrap && !chatWrap.contains(e.target)) {
+      chatWrap.classList.remove('open');
+      chatTrigger?.setAttribute('aria-expanded', 'false');
+    }
   });
+}
 
-  // Accurate scroll spy across all sections
-  const spySections = ['contact', 'testimonials', 'services', 'projects', 'blog', 'gallery', 'cv', 'achievements', 'journey', 'about', 'home'];
-  function updateScrollSpy() {
-    const header = document.querySelector('.header');
-    const headerHeight = header ? header.offsetHeight : 65;
-    const scrollPos = window.scrollY + headerHeight + 90;
+/* ---- SINGLE-LINE FILTER BAR WITH "more..." OVERFLOW ---- */
+const filterBarResizeObservers = new Map();
 
-    // Detect bottom of page
-    if ((window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 70)) {
-      setActiveNav('contact');
+function closeAllFilterMenus(exceptMenu = null) {
+  document.querySelectorAll('.seg-more-menu').forEach((menu) => {
+    if (menu !== exceptMenu) {
+      menu.hidden = true;
+      const btn = menu.previousElementSibling;
+      btn?.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+function layoutSingleLineFilterBar(bar, categories, activeValue, onSelect) {
+  const prevObserver = filterBarResizeObservers.get(bar.id);
+  if (prevObserver) {
+    prevObserver.disconnect();
+    filterBarResizeObservers.delete(bar.id);
+  }
+
+  const measureAndRender = () => {
+    if (!bar.isConnected) return;
+    const containerWidth = bar.clientWidth;
+    if (!containerWidth) {
+      bar.innerHTML = categories.map((cat) => (
+        `<button type="button" role="tab" aria-selected="${cat === activeValue}" class="seg-btn${cat === activeValue ? ' active' : ''}" data-cat="${esc(cat)}">${esc(cat)}</button>`
+      )).join('');
+      bar.querySelectorAll('[data-cat]').forEach((btn) => {
+        btn.addEventListener('click', () => onSelect(btn.dataset.cat));
+      });
       return;
     }
 
-    for (const id of spySections) {
-      const el = document.getElementById(id);
-      if (el) {
-        const top = el.offsetTop;
-        if (scrollPos >= top) {
-          setActiveNav(id);
-          return;
+    // Render all buttons transiently to measure real pixel widths
+    bar.innerHTML = categories.map((cat) => (
+      `<button type="button" role="tab" aria-selected="${cat === activeValue}" class="seg-btn${cat === activeValue ? ' active' : ''}" data-cat="${esc(cat)}">${esc(cat)}</button>`
+    )).join('') + '<button type="button" class="seg-btn seg-more-btn" data-measure-more="1">more...</button>';
+
+    const buttons = [...bar.querySelectorAll('.seg-btn:not([data-measure-more])')];
+    const moreMeasureBtn = bar.querySelector('[data-measure-more]');
+    const gap = 8;
+    const moreWidth = moreMeasureBtn ? moreMeasureBtn.offsetWidth : 78;
+
+    const widths = buttons.map((b) => b.offsetWidth);
+    const totalAllWidth = widths.reduce((sum, w, i) => sum + w + (i > 0 ? gap : 0), 0);
+
+    let visibleCount = categories.length;
+    if (totalAllWidth > containerWidth) {
+      let used = 0;
+      visibleCount = 0;
+      for (let i = 0; i < widths.length; i++) {
+        const needed = (i > 0 ? gap : 0) + widths[i];
+        const remainingNeedMore = i < widths.length - 1 ? gap + moreWidth : 0;
+        if (used + needed + remainingNeedMore <= containerWidth) {
+          used += needed;
+          visibleCount += 1;
+        } else {
+          break;
         }
       }
+      visibleCount = Math.max(1, visibleCount);
     }
-    setActiveNav('home');
-  }
 
-  window.addEventListener('scroll', updateScrollSpy, { passive: true });
-  updateScrollSpy();
+    const visibleCats = categories.slice(0, visibleCount);
+    const overflowCats = categories.slice(visibleCount);
 
-  // Dark/Light Theme toggle
-  const themeBtn = document.getElementById('themeBtn');
-  const saved = localStorage.getItem('fahim-theme');
-  if (themeBtn) {
-    if (saved) {
-      document.documentElement.setAttribute('data-theme', saved);
-      themeBtn.textContent = saved === 'dark' ? '☀' : '☾';
+    // Ensure active category stays visible on the main line if it overflowed
+    const activeIdx = overflowCats.indexOf(activeValue);
+    if (activeIdx !== -1 && visibleCats.length > 1) {
+      const swapOut = visibleCats.pop();
+      visibleCats.push(activeValue);
+      overflowCats.splice(activeIdx, 1, swapOut);
     }
-    themeBtn.addEventListener('click', () => {
-      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-      document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
-      localStorage.setItem('fahim-theme', dark ? 'light' : 'dark');
-      themeBtn.textContent = dark ? '☾' : '☀';
-    });
-  }
 
-  // Back to top button
-  const topBtn = document.getElementById('topBtn');
-  if (topBtn) {
-    window.addEventListener('scroll', () => {
-      topBtn.classList.toggle('show', window.scrollY > 400);
-    }, { passive: true });
-    topBtn.addEventListener('click', () => {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      setActiveNav('home');
-    });
-  }
+    const visibleHtml = visibleCats.map((cat) => (
+      `<button type="button" role="tab" aria-selected="${cat === activeValue}" class="seg-btn${cat === activeValue ? ' active' : ''}" data-cat="${esc(cat)}">${esc(cat)}</button>`
+    )).join('');
 
-  // Top scroll progress bar
-  const sp = document.getElementById('scrollProgress');
-  if (sp) {
-    const upd = () => {
-      const h = document.documentElement.scrollHeight - window.innerHeight;
-      sp.style.width = (h > 0 ? (window.scrollY / h) * 100 : 0) + '%';
-    };
-    window.addEventListener('scroll', upd, { passive: true });
-    upd();
-  }
+    const overflowHtml = overflowCats.length
+      ? `
+        <div class="seg-more-wrap">
+          <button type="button" class="seg-btn seg-more-btn${overflowCats.includes(activeValue) ? ' active' : ''}" aria-haspopup="menu" aria-expanded="false">more...</button>
+          <div class="seg-more-menu" role="menu" hidden>
+            ${overflowCats.map((cat) => (
+              `<button type="button" role="menuitem" class="seg-more-item${cat === activeValue ? ' active' : ''}" data-cat="${esc(cat)}">${esc(cat)}</button>`
+            )).join('')}
+          </div>
+        </div>
+      `
+      : '';
 
-  const yr = document.getElementById('year');
-  if (yr) yr.textContent = new Date().getFullYear();
+    bar.innerHTML = visibleHtml + overflowHtml;
 
-  // Floating Chat Widget
-  if (chatTrigger && chatDial) {
-    chatTrigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isOpen = chatDial.classList.toggle('open');
-      chatTrigger.classList.toggle('active', isOpen);
-      chatTrigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    bar.querySelectorAll('[data-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeAllFilterMenus();
+        onSelect(btn.dataset.cat);
+      });
     });
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('#floatingChatContainer')) {
-        closeChatDial();
-      }
-    });
-  }
 
-  const ro = new IntersectionObserver(entries => {
-    entries.forEach(en => {
-      if (en.isIntersecting) {
-        en.target.classList.add('visible');
-        ro.unobserve(en.target);
-      }
-    });
-  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
-  document.querySelectorAll('.reveal').forEach(el => ro.observe(el));
-  window.refreshReveal = () => {
-    document.querySelectorAll('.reveal:not(.visible)').forEach(el => ro.observe(el));
-    applyGlobalDescriptionTruncation();
+    const moreBtn = bar.querySelector('.seg-more-wrap > .seg-more-btn');
+    const moreMenu = bar.querySelector('.seg-more-menu');
+    if (moreBtn && moreMenu) {
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = moreMenu.hidden;
+        closeAllFilterMenus(moreMenu);
+        moreMenu.hidden = !willOpen;
+        moreBtn.setAttribute('aria-expanded', String(willOpen));
+      });
+    }
   };
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('.desc-toggle-btn');
-    if (b) toggleCardDesc(b, e);
+
+  measureAndRender();
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let lastW = bar.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const w = bar.clientWidth;
+      if (Math.abs(w - lastW) > 6) {
+        lastW = w;
+        measureAndRender();
+      }
+    });
+    ro.observe(bar);
+    filterBarResizeObservers.set(bar.id, ro);
+  }
+}
+
+function renderFilterBar(containerId, items, activeValue, onSelect) {
+  const bar = document.getElementById(containerId);
+  if (!bar) return;
+  const categories = ['All', ...new Set(items.map((i) => String(i.category || '').trim()).filter(Boolean))];
+  if (categories.length <= 2) {
+    bar.innerHTML = '';
+    const prevObserver = filterBarResizeObservers.get(containerId);
+    if (prevObserver) {
+      prevObserver.disconnect();
+      filterBarResizeObservers.delete(containerId);
+    }
+    return;
+  }
+  layoutSingleLineFilterBar(bar, categories, activeValue, onSelect);
+}
+
+/* ---- RENDER: RESOURCES & PDFs ---- */
+function renderResources() {
+  const grid = document.getElementById('resourcesGrid');
+  if (!grid) return;
+
+  renderFilterBar('resourceFilterBar', state.resources, state.filters.resource, (cat) => {
+    state.filters.resource = cat;
+    renderResources();
+  });
+
+  const q = state.filters.resourceQuery.trim().toLowerCase();
+  const filtered = state.resources.filter((item) => {
+    const matchCat = state.filters.resource === 'All' || item.category === state.filters.resource;
+    const matchQuery = !q || [item.title, item.subject, item.category, item.description, item.fileType]
+      .some((v) => String(v || '').toLowerCase().includes(q));
+    return matchCat && matchQuery;
+  });
+
+  const metricEl = document.getElementById('metricResourceCount');
+  if (metricEl) metricEl.textContent = `${state.resources.length}+`;
+
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="empty-state">No study resources match your search.</div>';
+    return;
+  }
+
+  grid.innerHTML = filtered.map((item) => {
+    const url = safeUrl(item.fileUrl);
+    const meta = [item.category, item.fileType, item.fileSize].filter(Boolean).join(' · ');
+    return `
+      <article class="resource-card" id="res-${esc(item.id)}">
+        <div class="meta-line">${esc(meta)}</div>
+        <h3 class="card-title">${esc(item.title)}</h3>
+        <p class="card-desc">${esc(item.description || item.subject || '')}</p>
+        <div class="card-footer">
+          <span class="meta-line">${esc(item.subject || 'General')}</span>
+          ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="card-link-action">Open / Download →</a>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function renderCvs() {
+  const strip = document.getElementById('cvStrip');
+  const list = document.getElementById('cvList');
+  if (!strip || !list) return;
+  if (!state.cvs.length) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  list.innerHTML = state.cvs.map((cv) => {
+    const url = safeUrl(cv.downloadUrl);
+    return url
+      ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="${esc(cv.accessNote || cv.title)}">${esc(cv.title)}</a>`
+      : '';
+  }).join('');
+}
+
+/* ---- RENDER: GALLERY & LIGHTBOX ---- */
+function renderGallery() {
+  const grid = document.getElementById('galleryGrid');
+  const moreRow = document.getElementById('galleryMoreRow');
+  const moreBtn = document.getElementById('galleryMoreBtn');
+  if (!grid) return;
+
+  renderFilterBar('galleryFilterBar', state.gallery, state.filters.gallery, (cat) => {
+    state.filters.gallery = cat;
+    state.galleryLimit = 6;
+    renderGallery();
+  });
+
+  const filtered = state.gallery.filter((p) => (
+    state.filters.gallery === 'All' || p.category === state.filters.gallery
+  ));
+  state.lightboxItems = filtered;
+
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="empty-state">No photos found in this category.</div>';
+    if (moreRow) moreRow.hidden = true;
+    return;
+  }
+
+  const visible = filtered.slice(0, state.galleryLimit);
+  grid.innerHTML = visible.map((photo, idx) => {
+    const url = safeUrl(photo.imageUrl);
+    return `
+      <button type="button" class="gallery-tile" data-idx="${idx}" aria-label="${esc(photo.caption || 'Open photo')}">
+        <img src="${esc(url)}" alt="${esc(photo.caption || photo.category)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fallback-label="${esc(photo.caption || 'Photo')}" />
+        <div class="gallery-tile-scrim">
+          <span class="gallery-tile-caption">${esc(photo.caption || 'Campus moment')}</span>
+          <span class="gallery-tile-cat">${esc(photo.category || 'Gallery')}</span>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  attachImageFallbacks(grid);
+  grid.querySelectorAll('.gallery-tile').forEach((tile) => {
+    tile.addEventListener('click', () => openLightbox(Number(tile.dataset.idx)));
+  });
+
+  if (moreRow && moreBtn) {
+    const hasMore = filtered.length > visible.length;
+    moreRow.hidden = !hasMore;
+    if (hasMore) {
+      moreBtn.textContent = `Show more photos (${filtered.length - visible.length} remaining)`;
+    }
+  }
+}
+
+function openLightbox(index) {
+  if (!state.lightboxItems.length) return;
+  state.lightboxIndex = (index + state.lightboxItems.length) % state.lightboxItems.length;
+  const item = state.lightboxItems[state.lightboxIndex];
+  const lb = document.getElementById('galleryLightbox');
+  const img = document.getElementById('lightboxImg');
+  const meta = document.getElementById('lightboxMeta');
+  const cap = document.getElementById('lightboxCaption');
+  const dl = document.getElementById('lightboxDownloadBtn');
+
+  if (img) {
+    img.src = safeUrl(item.imageUrl);
+    img.alt = item.caption || 'Gallery photo';
+  }
+  if (meta) meta.textContent = `${state.lightboxIndex + 1} / ${state.lightboxItems.length} · ${item.category || 'Gallery'}`;
+  if (cap) cap.textContent = item.caption || '';
+  if (dl) dl.href = safeUrl(item.imageUrl) || '#';
+
+  lb?.classList.add('open');
+  lb?.setAttribute('aria-hidden', 'false');
+}
+
+function closeLightbox() {
+  const lb = document.getElementById('galleryLightbox');
+  lb?.classList.remove('open');
+  lb?.setAttribute('aria-hidden', 'true');
+}
+
+/* ---- RENDER: PROJECTS & WRITING ---- */
+function renderProjects() {
+  const grid = document.getElementById('projectsGrid');
+  if (!grid) return;
+
+  renderFilterBar('projectFilterBar', state.projects, state.filters.project, (cat) => {
+    state.filters.project = cat;
+    renderProjects();
+  });
+
+  const filtered = state.projects.filter((p) => (
+    state.filters.project === 'All' || p.category === state.filters.project
+  ));
+
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="empty-state">No projects found in this category.</div>';
+    return;
+  }
+
+  grid.innerHTML = filtered.map((proj) => {
+    const cover = safeUrl(proj.imageUrl);
+    const link = safeUrl(proj.link);
+    return `
+      <article class="work-card" id="proj-${esc(proj.id)}">
+        ${cover ? `<img class="work-card-cover" src="${esc(cover)}" alt="${esc(proj.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fallback-label="${esc(proj.title)}" />` : ''}
+        <div class="meta-line">${esc(proj.category || 'Project')}</div>
+        <h3 class="card-title">${esc(proj.title)}</h3>
+        <p class="card-desc">${esc(proj.description)}</p>
+        <div class="card-footer">
+          <button type="button" class="text-btn" data-open-project="${esc(proj.id)}">Details</button>
+          ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer" class="card-link-action">Visit →</a>` : ''}
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  attachImageFallbacks(grid);
+  grid.querySelectorAll('[data-open-project]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const proj = state.projects.find((p) => p.id === btn.dataset.openProject);
+      if (!proj) return;
+      openDetailModal({
+        meta: proj.category || 'Project',
+        title: proj.title,
+        text: [proj.description, proj.details].filter(Boolean).join('\n\n'),
+        imageUrl: proj.imageUrl,
+        link: proj.link
+      });
+    });
   });
 }
 
-/* ---- CONTACT FORM ---- */
-function initContactForm() {
-  const form = document.getElementById('contactForm');
-  const btn = document.getElementById('submitBtn');
-  const status = document.getElementById('formStatus');
-  if (!form || !btn || !status) return;
+function renderBlogs() {
+  const grid = document.getElementById('blogGrid');
+  if (!grid) return;
 
-  form.addEventListener('submit', async (e) => {
+  if (!state.blogs.length) {
+    grid.innerHTML = '<div class="empty-state">No articles published yet.</div>';
+    return;
+  }
+
+  grid.innerHTML = state.blogs.map((post) => {
+    const cover = safeUrl(post.imageUrl);
+    const meta = [post.category, post.date, post.readTime].filter(Boolean).join(' · ');
+    return `
+      <article class="work-card" id="blog-${esc(post.id)}">
+        ${cover ? `<img class="work-card-cover" src="${esc(cover)}" alt="${esc(post.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fallback-label="${esc(post.title)}" />` : ''}
+        <div class="meta-line tabular-nums">${esc(meta)}</div>
+        <h3 class="card-title">${esc(post.title)}</h3>
+        <p class="card-desc">${esc(post.summary)}</p>
+        <div class="card-footer">
+          <button type="button" class="card-link-action btn-link-reset" data-open-blog="${esc(post.id)}">Read Article →</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  attachImageFallbacks(grid);
+  grid.querySelectorAll('[data-open-blog]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const post = state.blogs.find((b) => b.id === btn.dataset.openBlog);
+      if (!post) return;
+      openDetailModal({
+        meta: [post.category, post.date, post.readTime].filter(Boolean).join(' · '),
+        title: post.title,
+        text: post.content || post.summary,
+        imageUrl: post.imageUrl,
+        link: post.link
+      });
+    });
+  });
+}
+
+/* ---- RENDER: ACHIEVEMENTS, SERVICES, TESTIMONIALS ---- */
+function renderAchievements() {
+  const list = document.getElementById('achievementsList');
+  if (!list) return;
+  if (!state.achievements.length) {
+    list.innerHTML = '<div class="empty-state">No achievements added yet.</div>';
+    return;
+  }
+  list.innerHTML = state.achievements.map((a) => `
+    <div class="list-row">
+      <div class="list-row-top">
+        <span class="list-row-title">${esc(a.title)}</span>
+        <span class="list-row-meta tabular-nums">${esc(a.year || '')}</span>
+      </div>
+      <p class="list-row-desc">${esc(a.description)}</p>
+    </div>
+  `).join('');
+}
+
+function renderServices() {
+  const list = document.getElementById('servicesList');
+  if (!list) return;
+  if (!state.services.length) {
+    list.innerHTML = '<div class="empty-state">No services listed currently.</div>';
+    return;
+  }
+  list.innerHTML = state.services.map((s) => `
+    <div class="list-row">
+      <div class="list-row-top">
+        <span class="list-row-title">${esc(s.title)}</span>
+        <span class="list-row-meta tabular-nums">${esc(s.price || '')}</span>
+      </div>
+      <p class="list-row-desc">${esc(s.description)}</p>
+      <button type="button" class="text-btn list-row-action" data-book-service="${esc(s.id)}">Request this service →</button>
+    </div>
+  `).join('');
+
+  list.querySelectorAll('[data-book-service]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const svc = state.services.find((s) => s.id === btn.dataset.bookService);
+      if (svc) openBookingModal(svc);
+    });
+  });
+}
+
+function renderTestimonials() {
+  const grid = document.getElementById('testimonialsGrid');
+  if (!grid) return;
+  const block = document.getElementById('testimonials');
+  if (!state.testimonials.length) {
+    if (block) block.hidden = true;
+    return;
+  }
+  if (block) block.hidden = false;
+  grid.innerHTML = state.testimonials.map((t) => {
+    const link = safeUrl(t.link);
+    const meta = [t.role, t.about].filter(Boolean).join(' · ');
+    return `
+      <blockquote class="quote-card">
+        <p class="quote-text">“${esc(t.feedback)}”</p>
+        <footer class="quote-author">
+          <strong>${link ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(t.name)}</a>` : esc(t.name)}</strong>
+          <span>${esc(meta)}</span>
+        </footer>
+      </blockquote>
+    `;
+  }).join('');
+}
+
+/* ---- MODALS ---- */
+function openDetailModal({ meta, title, text, imageUrl, link }) {
+  const modal = document.getElementById('detailModal');
+  const img = document.getElementById('detailModalImage');
+  const extBtn = document.getElementById('detailExternalBtn');
+
+  document.getElementById('detailModalMeta').textContent = meta || '';
+  document.getElementById('detailModalTitle').textContent = title || '';
+  document.getElementById('detailModalText').textContent = text || '';
+
+  const safeImg = safeUrl(imageUrl);
+  if (safeImg && img) {
+    img.src = safeImg;
+    img.alt = title || '';
+    img.hidden = false;
+  } else if (img) {
+    img.hidden = true;
+    img.src = '';
+  }
+
+  const safeLink = safeUrl(link);
+  state.activeShareUrl = safeLink || window.location.href;
+  if (extBtn) {
+    if (safeLink) {
+      extBtn.href = safeLink;
+      extBtn.hidden = false;
+    } else {
+      extBtn.hidden = true;
+    }
+  }
+
+  modal?.classList.add('open');
+  modal?.setAttribute('aria-hidden', 'false');
+}
+
+function closeDetailModal() {
+  const modal = document.getElementById('detailModal');
+  modal?.classList.remove('open');
+  modal?.setAttribute('aria-hidden', 'true');
+}
+
+function openBookingModal(service) {
+  state.selectedService = service;
+  document.getElementById('bookingServiceMeta').textContent = [service.category, service.price].filter(Boolean).join(' · ') || 'Service Inquiry';
+  document.getElementById('bookingModalTitle').textContent = service.title;
+  const status = document.getElementById('bookingStatus');
+  if (status) status.hidden = true;
+  const modal = document.getElementById('bookingModal');
+  modal?.classList.add('open');
+  modal?.setAttribute('aria-hidden', 'false');
+}
+
+function closeBookingModal() {
+  const modal = document.getElementById('bookingModal');
+  modal?.classList.remove('open');
+  modal?.setAttribute('aria-hidden', 'true');
+  state.selectedService = null;
+}
+
+/* ---- GLOBAL SEARCH ---- */
+function initSearch() {
+  const toggleBtn = document.getElementById('searchToggleBtn');
+  const drawer = document.getElementById('searchDrawer');
+  const closeBtn = document.getElementById('searchCloseBtn');
+  const input = document.getElementById('globalSearchInput');
+  const results = document.getElementById('globalSearchResults');
+
+  const openSearch = () => {
+    drawer.hidden = false;
+    input.focus();
+    runSearch();
+  };
+  const closeSearch = () => {
+    drawer.hidden = true;
+  };
+
+  toggleBtn?.addEventListener('click', () => (drawer.hidden ? openSearch() : closeSearch()));
+  closeBtn?.addEventListener('click', closeSearch);
+  input?.addEventListener('input', runSearch);
+
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openSearch();
+    }
+    if (e.key === 'Escape') {
+      closeAllFilterMenus();
+      closeSearch();
+      closeDetailModal();
+      closeBookingModal();
+      closeLightbox();
+    }
+    if (document.getElementById('galleryLightbox')?.classList.contains('open')) {
+      if (e.key === 'ArrowRight') openLightbox(state.lightboxIndex + 1);
+      if (e.key === 'ArrowLeft') openLightbox(state.lightboxIndex - 1);
+    }
+  });
+
+  function runSearch() {
+    const q = String(input?.value || '').trim().toLowerCase();
+    const corpus = [
+      ...state.resources.map((r) => ({ label: `Resource · ${r.fileType}`, title: r.title, sub: r.subject || r.description, target: `#resources` })),
+      ...state.projects.map((p) => ({ label: `Project · ${p.category}`, title: p.title, sub: p.description, target: `#projects` })),
+      ...state.blogs.map((b) => ({ label: `Article · ${b.category}`, title: b.title, sub: b.summary, target: `#writing` })),
+      ...state.gallery.map((g) => ({ label: `Gallery · ${g.category}`, title: g.caption || 'Photo', sub: '', target: `#gallery` }))
+    ];
+    const matches = q
+      ? corpus.filter((item) => `${item.title} ${item.label} ${item.sub}`.toLowerCase().includes(q))
+      : corpus.slice(0, 6);
+
+    if (!matches.length) {
+      results.innerHTML = `<div class="search-result-meta" style="padding:10px 12px;">No matches for "${esc(q)}".</div>`;
+      return;
+    }
+    results.innerHTML = matches.slice(0, 8).map((item) => `
+      <button type="button" class="search-result-row" data-target="${esc(item.target)}">
+        <span class="search-result-meta">${esc(item.label)}</span>
+        <span class="search-result-title">${esc(item.title)}</span>
+      </button>
+    `).join('');
+    results.querySelectorAll('.search-result-row').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeSearch();
+        document.querySelector(btn.dataset.target)?.scrollIntoView({ behavior: 'smooth' });
+      });
+    });
+  }
+}
+
+/* ---- FORMS (Honeypot + Cooldown Spam Protection) ---- */
+const formCooldowns = { contact: 0, booking: 0 };
+const FORM_COOLDOWN_MS = 15000;
+
+function initForms() {
+  const contactForm = document.getElementById('contactForm');
+  contactForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const status = document.getElementById('contactFormStatus');
+    const btn = document.getElementById('contactSubmitBtn');
+    const honeypot = document.getElementById('contactWebsite')?.value || '';
+    if (honeypot) {
+      status.className = 'form-status success';
+      status.textContent = 'Message sent! Thank you for reaching out.';
+      status.hidden = false;
+      contactForm.reset();
+      return;
+    }
+    const now = Date.now();
+    if (now - formCooldowns.contact < FORM_COOLDOWN_MS) {
+      status.className = 'form-status error';
+      status.textContent = 'Please wait a few seconds before sending another message.';
+      status.hidden = false;
+      return;
+    }
+
+    const name = document.getElementById('contactName').value.trim();
+    const email = document.getElementById('contactEmail').value.trim();
+    const subject = document.getElementById('contactSubject').value.trim();
+    const message = document.getElementById('contactMessage').value.trim();
+
+    status.hidden = true;
     btn.disabled = true;
     btn.textContent = 'Sending...';
-    status.style.display = 'none';
-
-    const name = document.getElementById('name')?.value.trim();
-    const email = document.getElementById('email')?.value.trim();
-    const subject = document.getElementById('subject')?.value.trim() || 'General Inquiry';
-    const message = document.getElementById('message')?.value.trim();
-
-    if (!name || !email || !message) {
-      status.style.display = 'block';
-      status.textContent = 'Please fill in all required fields.';
-      status.style.color = '#dc2626';
-      btn.disabled = false;
-      btn.textContent = 'Send Message →';
-      return;
-    }
 
     try {
-      const nowIso = new Date().toISOString();
-      const msgId = 'msg-' + Date.now();
-      let sentViaDb = false;
-
-      if (typeof db !== 'undefined' && db && db.from) {
-        try {
-          await db.from('messages').insert({
-            id: msgId,
-            name,
-            email,
-            subject,
-            message,
-            status: 'new',
-            created_at: nowIso
-          });
-          sentViaDb = true;
-        } catch (dbErr) {}
-      }
-
-      if (!sentViaDb) {
-        await fetch('/api/contact-message', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: msgId, name, email, subject, message, created_at: nowIso })
-        });
-      }
-
-      status.style.display = 'block';
-      status.textContent = '✓ Message sent successfully. Thank you!';
-      status.style.color = '#16a34a';
-      form.reset();
+      await submitContactMessage({ name, email, subject, message });
+      formCooldowns.contact = Date.now();
+      status.className = 'form-status success';
+      status.textContent = 'Message sent! Thank you for reaching out.';
+      status.hidden = false;
+      contactForm.reset();
     } catch (err) {
-      status.style.display = 'block';
-      status.textContent = 'Something went wrong. Please try again.';
-      status.style.color = '#dc2626';
+      status.className = 'form-status error';
+      status.textContent = err.message || 'Could not send message. Please try again.';
+      status.hidden = false;
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Send Message →';
+      btn.textContent = 'Send Message';
     }
   });
-}
 
-/* ---- TOAST NOTIFICATION & SHARING HELPERS ---- */
-function showToast(msg, duration = 2500) {
-  const t = document.getElementById('siteToast');
-  if (!t) return;
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => {
-    t.classList.remove('show');
-  }, duration);
-}
-window.showToast = showToast;
-
-function getBlogShareUrl(item) {
-  if (!item) return window.location.href;
-  const origin = window.location.origin;
-  const path = window.location.pathname;
-  const param = item.id ? item.id : encodeURIComponent(item.title || '');
-  return `${origin}${path}?blog=${encodeURIComponent(param)}#blog`;
-}
-
-function copyToClipboard(text, successMsg = '✓ Link copied to clipboard!') {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      showToast(successMsg);
-    }).catch(() => fallbackCopy(text, successMsg));
-  } else {
-    fallbackCopy(text, successMsg);
-  }
-}
-
-function fallbackCopy(text, successMsg) {
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  try {
-    document.execCommand('copy');
-    showToast(successMsg);
-  } catch (e) {}
-  document.body.removeChild(ta);
-}
-
-function shareBlogPost(item, platform = 'native') {
-  if (!item) return;
-  const shareUrl = getBlogShareUrl(item);
-  const title = item.title || 'Blog Post by Fahim Shahriar';
-  const text = `${title} — Fahim Shahriar`;
-
-  if (platform === 'native') {
-    if (navigator.share) {
-      navigator.share({
-        title: title,
-        text: text,
-        url: shareUrl
-      }).catch(() => {});
+  const bookingForm = document.getElementById('bookingForm');
+  bookingForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.selectedService) return;
+    const status = document.getElementById('bookingStatus');
+    const btn = document.getElementById('bookingSubmitBtn');
+    const honeypot = document.getElementById('bookWebsite')?.value || '';
+    if (honeypot) {
+      status.className = 'form-status success';
+      status.textContent = 'Service request submitted. I will contact you shortly.';
+      status.hidden = false;
+      bookingForm.reset();
+      setTimeout(closeBookingModal, 1200);
       return;
     }
-    // If Web Share API not available on desktop, copy link directly
-    copyToClipboard(shareUrl, '✓ Link copied to clipboard!');
-    return;
-  }
-
-  if (platform === 'wa') {
-    const u = `https://api.whatsapp.com/send?text=${encodeURIComponent(text + '\n' + shareUrl)}`;
-    window.open(u, '_blank', 'noopener,noreferrer');
-  } else if (platform === 'messenger') {
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    if (isMobile) {
-      window.location.href = `fb-messenger://share/?link=${encodeURIComponent(shareUrl)}`;
-      setTimeout(() => {
-        window.open(`https://www.facebook.com/dialog/send?link=${encodeURIComponent(shareUrl)}&app_id=291494419107518&redirect_uri=${encodeURIComponent(shareUrl)}`, '_blank');
-      }, 1500);
-    } else {
-      window.open(`https://www.facebook.com/dialog/send?link=${encodeURIComponent(shareUrl)}&app_id=291494419107518&redirect_uri=${encodeURIComponent(shareUrl)}`, '_blank', 'noopener,noreferrer,width=600,height=520');
+    const now = Date.now();
+    if (now - formCooldowns.booking < FORM_COOLDOWN_MS) {
+      status.className = 'form-status error';
+      status.textContent = 'Please wait a few seconds before submitting again.';
+      status.hidden = false;
+      return;
     }
-  } else if (platform === 'linkedin') {
-    const u = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`;
-    window.open(u, '_blank', 'noopener,noreferrer,width=600,height=500');
-  } else if (platform === 'fb') {
-    const u = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
-    window.open(u, '_blank', 'noopener,noreferrer,width=600,height=500');
-  } else if (platform === 'copy') {
-    const btn = document.getElementById('blogShareCopyBtn');
-    copyToClipboard(shareUrl, '✓ Link copied to clipboard!');
-    if (btn) {
-      btn.classList.add('copied');
-      btn.setAttribute('title', 'Copied! ✓');
-      btn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-      setTimeout(() => {
-        btn.classList.remove('copied');
-        btn.setAttribute('title', 'Copy article link');
-        btn.innerHTML = `<svg class="copy-link-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
-      }, 2000);
-    }
-  }
-}
-window.shareBlogPost = shareBlogPost;
 
-let curBlogModalItem = null;
-let blogShareInit = false;
-function initBlogShare() {
-  if (blogShareInit) return;
-  blogShareInit = true;
+    status.hidden = true;
+    btn.disabled = true;
+    btn.textContent = 'Submitting...';
 
-  document.getElementById('blogShareNativeBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'native');
-  });
-  document.getElementById('blogShareCopyBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'copy');
-  });
-  document.getElementById('blogShareMsgBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'messenger');
-  });
-  document.getElementById('blogShareWaBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'wa');
-  });
-  document.getElementById('blogShareInBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'linkedin');
-  });
-  document.getElementById('blogShareFbBtn')?.addEventListener('click', () => {
-    if (curBlogModalItem) shareBlogPost(curBlogModalItem, 'fb');
-  });
-}
-
-/* ---- CONTENT CMS MODAL (BLOG) ---- */
-function openContentModal(item) {
-  const modal = document.getElementById('contentModal');
-  if (!modal) return;
-  curBlogModalItem = item;
-  initBlogShare();
-
-  const cover = document.getElementById('contentModalCover');
-  const meta = document.getElementById('contentModalMeta');
-  const title = document.getElementById('contentModalTitle');
-  const text = document.getElementById('contentModalText');
-  const tags = document.getElementById('contentModalTags');
-
-  if (cover) {
-    if (item.image) {
-      cover.src = item.image;
-      cover.alt = item.title || 'Blog Post';
-      cover.style.display = 'block';
-    } else {
-      cover.style.display = 'none';
-    }
-  }
-
-  if (meta) {
-    const d = formatDateValue(item.date);
-    const rt = item.read_time ? `${item.read_time} min read` : '5 min read';
-    meta.innerHTML = `<span>${escapeHtml(item.category || 'Blog')}</span> • <span>${escapeHtml(d)}</span> • <span>${escapeHtml(rt)}</span>`;
-  }
-
-  if (title) title.textContent = item.title || 'Article';
-  if (text) {
-    const bodyContent = item.content || item.summary || '';
-    text.innerHTML = bodyContent.split('\n').filter(Boolean).map(p => `<p>${escapeHtml(p)}</p>`).join('');
-  }
-  if (tags) {
-    tags.innerHTML = '';
-    tags.style.display = 'none';
-  }
-
-  try {
-    const postSlug = item.id || encodeURIComponent(item.title || '');
-    history.replaceState(null, '', `${window.location.pathname}?blog=${encodeURIComponent(postSlug)}#blog`);
-  } catch(e) {}
-
-  modal.classList.add('open');
-  modal.setAttribute('aria-hidden', 'false');
-  document.body.style.overflow = 'hidden';
-}
-window.openContentModal = openContentModal;
-
-function closeContentModal() {
-  const modal = document.getElementById('contentModal');
-  if (!modal) return;
-  modal.classList.remove('open');
-  modal.setAttribute('aria-hidden', 'true');
-  document.body.style.overflow = '';
-  curBlogModalItem = null;
-  try {
-    history.replaceState(null, '', `${window.location.pathname}#blog`);
-  } catch(e) {}
-}
-window.closeContentModal = closeContentModal;
-
-/* ---- BLOG ---- */
-let allBlogPosts = [], activeFilteredBlog = [];
-const BLOG_PG = 4; let blogVis = 4, blogInit = false;
-function blogCardHtml(p, i) {
-  const cat = String(p.category||'Blog').trim();
-  const img = String(p.image||'').trim() || 'https://images.unsplash.com/photo-1499209974431-9dddcece7f88?auto=format&fit=crop&w=1000&q=85';
-  const date = formatDateValue(p.date); const rt = String(p.read_time||'5').trim();
-  const sum = String(p.summary||p.content||'...').trim();
-  const hasExtLink = p.link && p.link !== '#' && p.link.startsWith('http');
-  return `<article class="card blog-card" data-category="${escapeHtml(cat.toLowerCase())}" data-blog-index="${i}">
-    <img class="blog-cover" src="${escapeHtml(img)}" alt="${escapeHtml(p.title)}" loading="lazy">
-    <div class="blog-body">
-      <div class="blog-meta"><span>${escapeHtml(cat)}</span><span>${escapeHtml(date)} · ${escapeHtml(rt)} min</span></div>
-      <h4>${escapeHtml(p.title)}</h4>
-      ${formatTruncatedDesc(sum)}
-      <div class="blog-footer">
-        <a class="read-more" href="${hasExtLink ? escapeHtml(p.link) : '#blog-article'}" ${hasExtLink ? 'target="_blank" rel="noopener noreferrer"' : ''}>Read article →</a>
-        <button type="button" class="blog-card-share-btn" data-blog-index="${i}" title="Share this article" aria-label="Share article">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-          <span>Share</span>
-        </button>
-      </div>
-    </div>
-  </article>`;
-}
-function renderBlog(append=false) {
-  const g = document.getElementById('blogGrid'); const sw = document.getElementById('blogSeeMoreWrap'); const sb = document.getElementById('blogSeeMoreBtn');
-  if (!g) return;
-  if (!activeFilteredBlog.length) { g.innerHTML = '<div style="grid-column:1/-1;padding:36px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:16px;">No blog posts yet.</div>'; if(sw) sw.style.display='none'; return; }
-  const vis = activeFilteredBlog.slice(0, blogVis);
-  if (!append) g.innerHTML = vis.map((p, i) => blogCardHtml(p, i)).join('');
-  else { const si = blogVis-BLOG_PG; g.insertAdjacentHTML('beforeend', activeFilteredBlog.slice(si,blogVis).map((p, i) => blogCardHtml(p, si+i)).join('')); }
-
-  g.querySelectorAll('.blog-card').forEach(card => {
-    if (card.dataset.initBlog) return;
-    card.dataset.initBlog = '1';
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('.desc-toggle-btn') || e.target.closest('.blog-card-share-btn')) return;
-      const rm = e.target.closest('.read-more');
-      if (rm && rm.getAttribute('target') === '_blank') return;
-      e.preventDefault();
-      const idx = parseInt(card.dataset.blogIndex, 10);
-      const post = activeFilteredBlog[idx] || allBlogPosts[idx];
-      if (post) openContentModal(post);
-    });
-  });
-
-  g.querySelectorAll('.blog-card-share-btn').forEach(btn => {
-    btn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const idx = parseInt(btn.dataset.blogIndex, 10);
-      const post = activeFilteredBlog[idx] || allBlogPosts[idx];
-      if (post) shareBlogPost(post, 'native');
-    };
-  });
-
-  if (sw) { if (blogVis < activeFilteredBlog.length) { sw.style.display='flex'; if(sb) sb.innerHTML=`See More (${activeFilteredBlog.length-blogVis} remaining) ↓`; } else sw.style.display='none'; }
-  window.updateSearchIndex?.();
-}
-
-function checkBlogDeepLink() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const blogParam = params.get('blog');
-    const hash = window.location.hash || '';
-    const hashBlogMatch = hash.match(/^#blog-(.+)$/);
-    const targetKey = blogParam || (hashBlogMatch ? hashBlogMatch[1] : null);
-
-    if (targetKey && allBlogPosts.length) {
-      const decodedKey = decodeURIComponent(targetKey).trim().toLowerCase();
-      const match = allBlogPosts.find(p => 
-        String(p.id).toLowerCase() === decodedKey || 
-        String(p.title || '').trim().toLowerCase() === decodedKey
-      );
-      if (match) {
-        setTimeout(() => {
-          document.getElementById('blog')?.scrollIntoView({ behavior: 'smooth' });
-          openContentModal(match);
-        }, 350);
-      }
-    }
-  } catch (e) {}
-}
-
-async function loadBlog() {
-  const g = document.getElementById('blogGrid'); if (!g) return;
-  let items = [];
-  try {
-    const { data, error } = await db.from('blog_posts').select('*').eq('published', true).order('sort_order', { ascending: true }).order('created_at', { ascending: false });
-    if (!error && Array.isArray(data)) items = data;
-  } catch { items = []; }
-  allBlogPosts = items || [];
-  activeFilteredBlog = [...allBlogPosts];
-  blogVis = BLOG_PG;
-  const tb = document.getElementById('blogToolbar');
-  if (tb && allBlogPosts.length) {
-    const cats = [...new Set(allBlogPosts.map(p => (p.category||'Blog').trim()).filter(Boolean))];
-    tb.innerHTML = `<button class="filter-btn active" data-filter="all">All (${allBlogPosts.length})</button>${cats.map(c => `<button class="filter-btn" data-filter="${escapeHtml(c)}">${escapeHtml(c)} (${allBlogPosts.filter(p => (p.category||'').toLowerCase()===c.toLowerCase()).length})</button>`).join('')}`;
-    tb.querySelectorAll('.filter-btn').forEach(b => b.addEventListener('click', () => { tb.querySelectorAll('.filter-btn').forEach(x => x.classList.remove('active')); b.classList.add('active'); const f = b.dataset.filter; activeFilteredBlog = f==='all'?[...allBlogPosts]:allBlogPosts.filter(p => (p.category||'').toLowerCase()===f.toLowerCase()); blogVis=BLOG_PG; renderBlog(); }));
-  }
-  const sb = document.getElementById('blogSeeMoreBtn');
-  if (sb && !blogInit) { blogInit=true; sb.addEventListener('click', () => { blogVis+=BLOG_PG; renderBlog(true); }); }
-  renderBlog();
-  checkBlogDeepLink();
-}
-
-/* ---- GALLERY ---- */
-let allGallery = [], activeGallery = [];
-const GAL_PG = 8; let galVis = 8, galInit = false, lbIdx = 0;
-function galItemHtml(p, i) {
-  return `<div class="gallery-item" data-category="${escapeHtml(p.category)}" data-index="${i}" role="button" tabindex="0"><img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.caption||p.category)}" loading="lazy"/><span class="gallery-badge">${escapeHtml(p.category)}</span><div class="gallery-overlay"><span class="gallery-zoom-icon">🔍</span><span class="gallery-caption">${escapeHtml(p.caption||p.category)}</span></div></div>`;
-}
-function renderGallery(append=false) {
-  const g = document.getElementById('galleryGrid'); const sw = document.getElementById('gallerySeeMoreWrap'); const sb = document.getElementById('gallerySeeMoreBtn');
-  if (!g) return;
-  if (!activeGallery.length) { g.innerHTML = '<div style="grid-column:1/-1;padding:40px;text-align:center;color:var(--muted)">No photos found.</div>'; if(sw) sw.style.display='none'; return; }
-  const vis = activeGallery.slice(0, galVis);
-  if (!append) g.innerHTML = vis.map((p,i) => galItemHtml(p,i)).join('');
-  else { const si = galVis-GAL_PG; g.insertAdjacentHTML('beforeend', activeGallery.slice(si,galVis).map((p,i) => galItemHtml(p,si+i)).join('')); }
-  g.querySelectorAll('.gallery-item').forEach(item => { if(item.dataset.hl) return; item.dataset.hl='1'; item.addEventListener('click', () => openLightbox(parseInt(item.dataset.index,10))); item.addEventListener('keydown', e => { if(e.key==='Enter') openLightbox(parseInt(item.dataset.index,10)); }); });
-  if (sw) { if (galVis < activeGallery.length) { sw.style.display='flex'; if(sb) sb.innerHTML=`See More (${activeGallery.length-galVis} remaining) ↓`; } else sw.style.display='none'; }
-}
-function renderGallerySection() {
-  const tb = document.getElementById('galleryToolbar'); activeGallery = [...allGallery]; galVis = GAL_PG;
-  if (tb) { const cats = [...new Set(allGallery.map(p => p.category.trim()).filter(Boolean))]; tb.innerHTML = `<button class="filter-btn active" data-gallery-filter="all">All (${allGallery.length})</button>${cats.map(c => `<button class="filter-btn" data-gallery-filter="${escapeHtml(c)}">${escapeHtml(c)} (${allGallery.filter(p => p.category.toLowerCase()===c.toLowerCase()).length})</button>`).join('')}`; tb.querySelectorAll('.filter-btn').forEach(b => b.addEventListener('click', () => { tb.querySelectorAll('.filter-btn').forEach(x => x.classList.remove('active')); b.classList.add('active'); const f = b.dataset.galleryFilter; activeGallery = f==='all'?[...allGallery]:allGallery.filter(p => p.category.toLowerCase()===f.toLowerCase()); galVis=GAL_PG; renderGallery(); })); }
-  const sb = document.getElementById('gallerySeeMoreBtn');
-  if (sb && !galInit) { galInit=true; sb.addEventListener('click', () => { galVis+=GAL_PG; renderGallery(true); }); }
-  renderGallery();
-}
-function openLightbox(i) { const lb = document.getElementById('galleryLightbox'); if(!lb||!activeGallery.length) return; lbIdx=(i+activeGallery.length)%activeGallery.length; updateLb(); lb.classList.add('open'); lb.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden'; }
-function closeLightbox() { const lb = document.getElementById('galleryLightbox'); if(!lb) return; lb.classList.remove('open'); lb.setAttribute('aria-hidden','true'); document.body.style.overflow=''; }
-function prevLb() { if(!activeGallery.length) return; lbIdx=(lbIdx-1+activeGallery.length)%activeGallery.length; updateLb(); }
-function nextLb() { if(!activeGallery.length) return; lbIdx=(lbIdx+1)%activeGallery.length; updateLb(); }
-function updateLb() { const p = activeGallery[lbIdx]; if(!p) return; const img = document.getElementById('lightboxImg'); if(img){img.classList.add('switching');setTimeout(()=>{img.src=p.image_url;img.alt=p.caption||p.category;img.classList.remove('switching');},150);} document.getElementById('lightboxCategory').textContent=p.category; document.getElementById('lightboxCounter').textContent=`${lbIdx+1} / ${activeGallery.length}`; document.getElementById('lightboxCaption').textContent=p.caption||p.category; }
-function initLightbox() {
-  const lb = document.getElementById('galleryLightbox'); if(!lb) return;
-  document.getElementById('lightboxClose')?.addEventListener('click', closeLightbox);
-  document.getElementById('lightboxOverlay')?.addEventListener('click', closeLightbox);
-  document.getElementById('lightboxPrev')?.addEventListener('click', prevLb);
-  document.getElementById('lightboxNext')?.addEventListener('click', nextLb);
-  document.getElementById('lightboxDownload')?.addEventListener('click', () => { const p=activeGallery[lbIdx]; if(!p) return; downloadImg(p.image_url, `fahim-${(p.category||'photo').toLowerCase()}-${lbIdx+1}.jpg`); });
-  document.addEventListener('keydown', e => { if(!lb.classList.contains('open')) return; if(e.key==='Escape') closeLightbox(); if(e.key==='ArrowLeft') prevLb(); if(e.key==='ArrowRight') nextLb(); });
-
-  // Mobile Touch Swipe Support (Left / Right)
-  let touchStartX = 0;
-  let touchStartY = 0;
-  lb.addEventListener('touchstart', e => {
-    if (!e.touches || !e.touches.length) return;
-    touchStartX = e.touches[0].clientX;
-    touchStartY = e.touches[0].clientY;
-  }, { passive: true });
-  lb.addEventListener('touchend', e => {
-    if (!e.changedTouches || !e.changedTouches.length) return;
-    const dx = e.changedTouches[0].clientX - touchStartX;
-    const dy = e.changedTouches[0].clientY - touchStartY;
-    if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy)) {
-      if (dx < 0) nextLb();
-      else prevLb();
-    }
-  }, { passive: true });
-}
-async function downloadImg(url, fn) {
-  try { const r = await fetch(url,{mode:'cors'}); if(!r.ok) throw 0; const b = await r.blob(); const u = URL.createObjectURL(b); const a=document.createElement('a'); a.href=u; a.download=fn||'photo.jpg'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),1500); }
-  catch { const a=document.createElement('a'); a.href=url; a.target='_blank'; a.download=fn||'photo.jpg'; document.body.appendChild(a); a.click(); a.remove(); }
-}
-async function loadGallery() {
-  const g = document.getElementById('galleryGrid'); if(!g) return;
-  let items = [];
-  try {
-    const { data, error } = await db.from('gallery_photos').select('*').order('sort_order', { ascending: true });
-    if (!error && Array.isArray(data)) items = data.filter(item => item.image_url);
-  } catch { items = []; }
-  allGallery = items || [];
-  if (!allGallery.length) {
-    g.innerHTML = '<div style="grid-column:1/-1;padding:40px;text-align:center;color:var(--muted)">No photos available.</div>';
-    return;
-  }
-  renderGallerySection();
-  initLightbox(); window.updateSearchIndex?.();
-}
-
-/* ---- SERVICES ---- */
-let allServices = []; let curSvcCat = 'All';
-const SVC_PG = 6; let svcVis = 6, svcInit = false;
-function fmtFee(v) { let c = String(v||'1,000 BDT').replace(/bdt/gi,'').replace(/[৳,]/g,'').replace(/taka/gi,'').trim(); const n = parseInt(c,10); return !isNaN(n) ? `${n.toLocaleString('en-US')} BDT` : (c?`${c} BDT`:'1,000 BDT'); }
-function svcCardHtml(s) {
-  const isImg = s.icon && (s.icon.startsWith('http')||s.icon.startsWith('//')||s.icon.startsWith('data:'));
-  const icon = isImg ? `<img src="${escapeHtml(s.icon)}" alt="${escapeHtml(s.title)}" style="width:36px;height:36px;object-fit:contain;"/>` : escapeHtml(s.icon||'💼');
-  const fee = fmtFee(s.price);
-  return `<article class="card service-card"><div class="service-card-body"><div class="card-header"><div class="card-icon">${icon}</div><h4>${escapeHtml(s.title)}</h4></div>${formatTruncatedDesc(s.description)}</div><div class="service-footer"><div class="service-price-block"><span class="service-price-label">Charge:</span><span class="service-price-value">${escapeHtml(fee)}</span></div><button type="button" class="service-request-btn" data-service-title="${escapeHtml(s.title)}" data-service-price="${escapeHtml(fee)}">I need this Service →</button></div></article>`;
-}
-function renderSvcFilter() {
-  const fw = document.getElementById('servicesFilterWrap'); if(!fw) return;
-  const cats = ['All', ...new Set(allServices.map(s => s.category).filter(Boolean))];
-  if (cats.length <= 2) { fw.style.display='none'; return; }
-  fw.style.display='flex';
-  fw.innerHTML = cats.map(c => { const cnt = c==='All'?allServices.length:allServices.filter(s => s.category===c).length; return `<button type="button" class="services-filter-btn ${c===curSvcCat?'active':''}" data-category="${escapeHtml(c)}">${escapeHtml(c)} <span class="services-filter-count">${cnt}</span></button>`; }).join('');
-  fw.querySelectorAll('.services-filter-btn').forEach(b => b.onclick = () => { curSvcCat = b.dataset.category||'All'; svcVis=SVC_PG; renderSvcFilter(); renderSvc(false); });
-}
-function renderSvc(append=false) {
-  const g = document.getElementById('servicesGrid'); const sw = document.getElementById('servicesSeeMoreWrap'); const sb = document.getElementById('servicesSeeMoreBtn');
-  if(!g) return;
-  const f = curSvcCat==='All' ? allServices : allServices.filter(s => s.category===curSvcCat);
-  const vis = f.slice(0, svcVis);
-  if(!append) g.innerHTML = vis.map(svcCardHtml).join('');
-  else { const si = svcVis-SVC_PG; g.insertAdjacentHTML('beforeend', f.slice(si,svcVis).map(svcCardHtml).join('')); }
-  document.querySelectorAll('.service-request-btn').forEach(b => { if(b.dataset.hl) return; b.dataset.hl='1'; b.addEventListener('click', () => openSvcModal(b.dataset.serviceTitle||'Service', b.dataset.servicePrice||'1,000 BDT')); });
-  if(sw) { if(svcVis<f.length) { sw.style.display='flex'; if(sb) sb.innerHTML=`See More Services (${f.length-svcVis} remaining) ↓`; } else sw.style.display='none'; }
-}
-async function loadServices() {
-  const g = document.getElementById('servicesGrid'); if(!g) return;
-  let items = [];
-  try {
-    const { data, error } = await db.from('services').select('*').eq('is_active', true).order('sort_order', { ascending: true });
-    if (!error && Array.isArray(data)) items = data;
-  } catch { items = []; }
-  allServices = items || [];
-  if (!allServices.length) {
-    g.innerHTML = '<div style="grid-column:1/-1;padding:40px;text-align:center;color:var(--muted)">No services available.</div>';
-    return;
-  }
-  renderSvcFilter();
-  svcVis = SVC_PG;
-  const sb = document.getElementById('servicesSeeMoreBtn');
-  if (sb && !svcInit) {
-    svcInit = true;
-    sb.addEventListener('click', () => { svcVis += SVC_PG; renderSvc(true); });
-  }
-  renderSvc();
-  initSvcModal();
-  window.updateSearchIndex?.();
-}
-
-/* ---- SERVICE BOOKING MODAL ---- */
-let curSvc = '', curSvcPrice = '1,000 BDT', curGw = 'bKash'; let svcModalInit = false;
-function gwNum(gw) { return String(gw||'').toLowerCase().includes('rocket') ? '013168311990' : '01316831199'; }
-
-function updGw() {
-  const gwName = curGw || 'bKash';
-  const n = gwNum(gwName);
-  const labelEl = document.getElementById('gatewaySelectedLabel');
-  const textEl = document.getElementById('personalNumberText');
-  const descGwEl = document.getElementById('gatewayNameInDesc');
-  const instructEl = document.getElementById('gatewayInstructions');
-  if (labelEl) labelEl.textContent = `${gwName} Personal Number:`;
-  if (textEl) textEl.textContent = n;
-  if (descGwEl) descGwEl.textContent = gwName;
-  if (instructEl) {
-    instructEl.innerHTML = `Send Money <span class="instruct-price">${escapeHtml(curSvcPrice)}</span> to <strong>${n}</strong> from your <strong>${escapeHtml(gwName)}</strong> account. After sending, enter your sender number below.`;
-  }
-}
-window.updGw = updGw;
-
-function openSvcModal(title, price) {
-  const m = document.getElementById('serviceModal'); if(!m) return;
-  curSvc = title; curSvcPrice = price || '1,000 BDT';
-  document.getElementById('serviceModalSelectedTitle').innerHTML = `📌 <strong>${escapeHtml(title)}</strong> <span class="service-modal-price-pill">Charge: ${escapeHtml(curSvcPrice)}</span>`;
-  document.getElementById('summaryServiceTitle').textContent = title;
-  document.getElementById('summaryServicePrice').textContent = curSvcPrice;
-  m.querySelectorAll('.gateway-card').forEach((b, idx) => {
-    b.classList.toggle('active', idx === 0);
-  });
-  curGw = 'bKash';
-  updGw();
-  document.getElementById('serviceStep1').style.display='block';
-  document.getElementById('serviceStep2').style.display='none';
-  document.getElementById('serviceStep3').style.display='none';
-  document.getElementById('serviceStepSuccess').style.display='none';
-  document.getElementById('serviceSubmitStatus').style.display='none';
-  m.classList.add('open'); m.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden';
-  setTimeout(() => document.getElementById('serviceName')?.focus(), 100);
-}
-window.openSvcModal = openSvcModal;
-function initSvcModal() {
-  if(svcModalInit) return; const m = document.getElementById('serviceModal'); if(!m) return; svcModalInit=true;
-  const close = () => { m.classList.remove('open'); m.setAttribute('aria-hidden','true'); document.body.style.overflow=''; };
-  document.getElementById('serviceModalOverlay')?.addEventListener('click', close);
-  document.getElementById('serviceModalClose')?.addEventListener('click', close);
-  document.getElementById('serviceSuccessDoneBtn')?.addEventListener('click', close);
-  document.addEventListener('keydown', e => { if(e.key==='Escape' && m.classList.contains('open')) close(); });
-  ['serviceName','serviceMobile','serviceLocation'].forEach(id => document.getElementById(id)?.addEventListener('input', () => { const err = document.getElementById('serviceStep1Error'); if(err) err.style.display='none'; }));
-  document.getElementById('serviceGoToPaymentBtn').onclick = (e) => {
-    e.preventDefault();
-    const name = document.getElementById('serviceName')?.value.trim();
-    const mobile = document.getElementById('serviceMobile')?.value.trim();
-    const loc = document.getElementById('serviceLocation')?.value.trim();
-    const err = document.getElementById('serviceStep1Error'); if(err) err.style.display='none';
-    if(!name) { if(err){err.textContent='Please enter your full name.';err.style.display='block';} document.getElementById('serviceName')?.focus(); return; }
-    if(!mobile) { if(err){err.textContent='Please enter your phone number.';err.style.display='block';} document.getElementById('serviceMobile')?.focus(); return; }
-    if(!loc) { if(err){err.textContent='Please enter your address.';err.style.display='block';} document.getElementById('serviceLocation')?.focus(); return; }
-    document.getElementById('serviceStep1').style.display='none'; document.getElementById('serviceStep2').style.display='block'; document.getElementById('serviceStep3').style.display='none'; document.getElementById('serviceStepSuccess').style.display='none';
-    updGw();
-  };
-  document.getElementById('serviceBackToStep1Btn').onclick = () => { document.getElementById('serviceStep2').style.display='none'; document.getElementById('serviceStep3').style.display='none'; document.getElementById('serviceStep1').style.display='block'; };
-  document.getElementById('serviceGoToStep3Btn').onclick = () => { document.getElementById('serviceStep2').style.display='none'; document.getElementById('serviceStep3').style.display='block'; updGw(); setTimeout(() => document.getElementById('servicePaymentNumber')?.focus(), 50); };
-  document.getElementById('serviceBackToStep2Btn').onclick = () => { document.getElementById('serviceStep3').style.display='none'; document.getElementById('serviceStep2').style.display='block'; };
-  m.querySelectorAll('.gateway-card').forEach(b => b.onclick = () => {
-    m.querySelectorAll('.gateway-card').forEach(x => x.classList.remove('active'));
-    b.classList.add('active');
-    curGw = b.dataset.gateway || b.getAttribute('aria-label') || 'bKash';
-    updGw();
-  });
-  const cpb = document.getElementById('copyNumberBtn');
-  cpb?.addEventListener('click', () => { const n = gwNum(curGw); if(navigator.clipboard?.writeText) navigator.clipboard.writeText(n).then(() => { cpb.classList.add('copied'); document.getElementById('copyIconDefault').style.display='none'; document.getElementById('copyIconSuccess').style.display='block'; setTimeout(()=>{cpb.classList.remove('copied');document.getElementById('copyIconDefault').style.display='block';document.getElementById('copyIconSuccess').style.display='none';},2000); }).catch(() => {}); });
-  document.getElementById('serviceFinalSubmitBtn').onclick = async (e) => {
-    e.preventDefault();
-    const name = document.getElementById('serviceName')?.value.trim();
-    const mobile = document.getElementById('serviceMobile')?.value.trim();
-    const loc = document.getElementById('serviceLocation')?.value.trim();
-    const notes = document.getElementById('serviceNotes')?.value.trim();
-    const pnum = document.getElementById('servicePaymentNumber')?.value.trim();
-    const trx = document.getElementById('servicePaymentTrx')?.value.trim();
-    const st = document.getElementById('serviceSubmitStatus');
-    if(!pnum) { if(st){st.style.display='block';st.style.background='#fef2f2';st.style.color='#dc2626';st.style.border='1px solid #fecaca';st.textContent='Please enter the sender phone number you paid from.';} document.getElementById('servicePaymentNumber')?.focus(); return; }
-    const fb = document.getElementById('serviceFinalSubmitBtn'); fb.disabled=true; fb.textContent='Submitting...'; if(st) st.style.display='none';
     try {
-      const { error } = await db.from('bookings').insert({ name, mobile, location:loc, service_title:curSvc, amount:curSvcPrice, payment_gateway:curGw, payment_number:pnum, trx_id:trx||'', notes:notes||'' });
-      if(error) throw error;
-      document.getElementById('serviceStep1').style.display='none'; document.getElementById('serviceStep2').style.display='none'; document.getElementById('serviceStep3').style.display='none'; document.getElementById('serviceStepSuccess').style.display='block';
-      document.getElementById('serviceSuccessMsg').innerHTML = `Thank you <strong>${escapeHtml(name)}</strong>! Your request for "<strong>${escapeHtml(curSvc)}</strong>" (Charge: <strong>${escapeHtml(curSvcPrice)}</strong>) has been received.`;
-      document.getElementById('serviceClientForm')?.reset(); document.getElementById('servicePaymentForm')?.reset();
-    } catch { if(st){st.style.display='block';st.style.background='#fef2f2';st.style.color='#dc2626';st.textContent='Something went wrong. Please try again.';} }
-    finally { fb.disabled=false; fb.textContent='Confirm'; }
-  };
-}
-
-/* ---- ACHIEVEMENTS ---- */
-let allAch = []; const ACH_PG = 4; let achVis = 4, achInit = false;
-function achCardHtml(a) {
-  const isImg = a.icon && (a.icon.startsWith('http')||a.icon.startsWith('//')||a.icon.startsWith('data:'));
-  const icon = isImg ? `<img src="${escapeHtml(a.icon)}" alt="${escapeHtml(a.title)}" style="width:36px;height:36px;object-fit:contain;"/>` : escapeHtml(a.icon||'🏆');
-  return `<article class="card"><div class="card-header"><div class="card-icon">${icon}</div><h4>${escapeHtml(a.title)}</h4></div>${formatTruncatedDesc(a.description)}</article>`;
-}
-function renderAch(append=false) {
-  const g = document.getElementById('achievementsGrid'); const sw = document.getElementById('achievementsSeeMoreWrap'); const sb = document.getElementById('achievementsSeeMoreBtn');
-  if(!g) return; const vis = allAch.slice(0, achVis);
-  if(!append) g.innerHTML = vis.map(achCardHtml).join('');
-  else { const si = achVis-ACH_PG; g.insertAdjacentHTML('beforeend', allAch.slice(si,achVis).map(achCardHtml).join('')); }
-  if(sw) { if(achVis<allAch.length) { sw.style.display='flex'; if(sb) sb.innerHTML=`See More (${allAch.length-achVis} remaining) ↓`; } else sw.style.display='none'; }
-}
-async function loadAchievements() {
-  const g = document.getElementById('achievementsGrid'); if(!g) return;
-  let items = [];
-  try {
-    const { data, error } = await db.from('achievements').select('*').eq('published', true).order('sort_order', { ascending: true });
-    if (!error && Array.isArray(data)) items = data;
-  } catch { items = []; }
-  allAch = items || [];
-  achVis = ACH_PG;
-  const sb = document.getElementById('achievementsSeeMoreBtn');
-  if (sb && !achInit) {
-    achInit = true;
-    sb.addEventListener('click', () => { achVis += ACH_PG; renderAch(true); });
-  }
-  renderAch();
-  window.updateSearchIndex?.();
-}
-
-/* ---- PROJECTS & PROJECT MODAL ---- */
-function openProjectModal(p) {
-  const modal = document.getElementById('projectModal');
-  if (!modal) return;
-  const icon = document.getElementById('projectModalIcon');
-  const cat = document.getElementById('projectModalCategory');
-  const title = document.getElementById('projectModalTitle');
-  const desc = document.getElementById('projectModalDescription');
-  const link = document.getElementById('projectModalLink');
-  const detailsWrap = document.getElementById('projectModalDetailsWrap');
-  const detailsEl = document.getElementById('projectModalDetails');
-
-  if (icon) {
-    const isImg = p.icon && (p.icon.startsWith('http') || p.icon.startsWith('//') || p.icon.startsWith('data:'));
-    icon.innerHTML = isImg ? `<img src="${escapeHtml(p.icon)}" alt="" style="width:36px;height:36px;object-fit:contain;"/>` : escapeHtml(p.icon || '🚀');
-  }
-  if (cat) cat.textContent = fmtCat(p.category);
-  if (title) title.textContent = p.title || 'Project Details';
-  if (desc) desc.textContent = p.description || '';
-  if (detailsWrap && detailsEl) {
-    if (p.details && p.details.trim()) {
-      detailsEl.textContent = p.details.trim();
-      detailsWrap.style.display = 'block';
-    } else {
-      detailsWrap.style.display = 'none';
+      await submitServiceBooking({
+        name: document.getElementById('bookName').value,
+        mobile: document.getElementById('bookMobile').value,
+        location: document.getElementById('bookLocation').value,
+        serviceTitle: state.selectedService.title,
+        amount: state.selectedService.price,
+        paymentGateway: document.getElementById('bookGateway').value,
+        paymentNumber: document.getElementById('bookPaymentNumber').value,
+        trxId: document.getElementById('bookTrxId').value,
+        notes: document.getElementById('bookNotes').value
+      });
+      formCooldowns.booking = Date.now();
+      status.className = 'form-status success';
+      status.textContent = 'Service request submitted. I will contact you shortly.';
+      status.hidden = false;
+      bookingForm.reset();
+      setTimeout(closeBookingModal, 1400);
+    } catch (err) {
+      status.className = 'form-status error';
+      status.textContent = err.message || 'Could not submit request.';
+      status.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Submit Request';
     }
-  }
-  if (link) {
-    if (p.link && p.link !== '#') {
-      link.href = p.link;
-      link.style.display = 'inline-flex';
-    } else {
-      link.style.display = 'none';
-    }
-  }
-
-  modal.classList.add('open');
-  modal.setAttribute('aria-hidden', 'false');
-  document.body.style.overflow = 'hidden';
+  });
 }
 
-function closeProjectModal() {
-  const modal = document.getElementById('projectModal');
-  if (!modal) return;
-  modal.classList.remove('open');
-  modal.setAttribute('aria-hidden', 'true');
-  document.body.style.overflow = '';
-}
-
-let allProj = []; let curProjCat = 'All'; let activeFilteredProj = [];
-const PROJ_PG = 4; let projVis = 4, projInit = false;
-function fmtCat(c) { if(!c) return 'General'; const s = String(c).trim(); if(['commerce','ecommerce','e-commerce'].includes(s.toLowerCase())) return 'Commerce'; return s.charAt(0).toUpperCase()+s.slice(1); }
-function projCardHtml(p, i) {
-  const isImg = p.icon && (p.icon.startsWith('http')||p.icon.startsWith('//')||p.icon.startsWith('data:'));
-  const icon = isImg ? `<img src="${escapeHtml(p.icon)}" alt="${escapeHtml(p.title)}" style="width:36px;height:36px;object-fit:contain;"/>` : escapeHtml(p.icon||'🚀');
-  return `<article class="card project-card" data-project-index="${i}"><div><div class="card-header"><div class="card-icon">${icon}</div><h4>${escapeHtml(p.title)}</h4></div>${formatTruncatedDesc(p.description)}</div><div class="project-card-footer"><button type="button" class="project-view-details-btn" style="background:transparent;border:none;color:var(--primary);cursor:pointer;font-weight:700;padding:0;">View details →</button></div></article>`;
-}
-function renderProjFilter() {
-  const fw = document.getElementById('projectsFilterWrap'); if(!fw) return;
-  const cats = ['All', ...new Set(allProj.map(p => fmtCat(p.category)).filter(Boolean))];
-  if(cats.length <= 1) { fw.style.display='none'; return; }
-  fw.style.display='flex';
-  fw.innerHTML = cats.map(c => { const cnt = c==='All'?allProj.length:allProj.filter(p => fmtCat(p.category).toLowerCase()===c.toLowerCase()).length; return `<button type="button" class="projects-filter-btn ${c.toLowerCase()===curProjCat.toLowerCase()?'active':''}" data-category="${escapeHtml(c)}">${escapeHtml(c)} <span class="projects-filter-count">${cnt}</span></button>`; }).join('');
-  fw.querySelectorAll('.projects-filter-btn').forEach(b => b.onclick = () => { curProjCat = b.dataset.category||'All'; projVis=PROJ_PG; renderProjFilter(); renderProj(false); });
-}
-function renderProj(append=false) {
-  const g = document.getElementById('projectsGrid'); const sw = document.getElementById('projectsSeeMoreWrap'); const sb = document.getElementById('projectsSeeMoreBtn');
-  if(!g) return;
-  activeFilteredProj = curProjCat==='All' ? allProj : allProj.filter(p => fmtCat(p.category).toLowerCase()===curProjCat.toLowerCase());
-  if(!activeFilteredProj.length) { g.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--muted);">No projects available yet.</div>'; if(sw) sw.style.display='none'; return; }
-  const vis = activeFilteredProj.slice(0, projVis);
-  if(!append) g.innerHTML = vis.map((p,i) => projCardHtml(p,i)).join('');
-  else { const si = projVis-PROJ_PG; g.insertAdjacentHTML('beforeend', activeFilteredProj.slice(si,projVis).map((p,i) => projCardHtml(p,si+i)).join('')); }
-  if(!g.dataset.pd) {
-    g.dataset.pd='1';
-    g.addEventListener('click', e => {
-      if(e.target.closest('.desc-toggle-btn')) return;
-      const c = e.target.closest('.project-card');
-      if(!c) return;
-      const idx = parseInt(c.dataset.projectIndex, 10);
-      const proj = activeFilteredProj[idx] || allProj[idx];
-      if (proj) openProjectModal(proj);
-    });
-  }
-  if(sw) { if(projVis<activeFilteredProj.length) { sw.style.display='flex'; if(sb) sb.innerHTML=`See More (${activeFilteredProj.length-projVis} remaining) ↓`; } else sw.style.display='none'; }
-}
-async function loadProjects() {
-  const g = document.getElementById('projectsGrid'); if(!g) return;
-  let items = [];
+/* ---- DATA LOADING (Firebase first, clean fallback if collection is empty) ---- */
+async function loadCollectionWithFallback(name, fallbackKey) {
   try {
-    const { data, error } = await db.from('projects').select('*').eq('published', true).order('sort_order', { ascending: true });
-    if (!error && Array.isArray(data)) items = data;
-  } catch { items = []; }
-  allProj = items || [];
-  renderProjFilter();
-  projVis = PROJ_PG;
-  const sb = document.getElementById('projectsSeeMoreBtn');
-  if (sb && !projInit) {
-    projInit = true;
-    sb.addEventListener('click', () => { projVis += PROJ_PG; renderProj(true); });
-  }
-  renderProj();
-  window.updateSearchIndex?.();
-}
-
-/* ---- TESTIMONIALS ---- */
-let allTesti = [];
-function testiCardHtml(t) {
-  const name = String(t.name||'Anonymous').trim();
-  const tag = String(t.tag||'Friend').trim();
-  const about = String(t.about||'Website').trim();
-  const fb = String(t.feedback||'').trim().replace(/^[""']+|[""']+$/g,'').trim();
-  const img = String(t.image||'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=85').trim();
-  const link = String(t.link||'#').trim();
-  const ext = link.startsWith('http://')||link.startsWith('https://');
-  const ta = ext ? 'target="_blank" rel="noopener noreferrer"' : '';
-  return `<article class="card testimonial-card"><div class="testimonial-header"><a href="${escapeHtml(link)}" ${ta} class="person-avatar-link"><img class="avatar" src="${escapeHtml(img)}" alt="${escapeHtml(name)}" loading="lazy"/></a><div class="person-info"><a href="${escapeHtml(link)}" ${ta} class="person-name-link"><b>${escapeHtml(name)}</b></a><div class="testimonial-meta-row">${tag?`<span class="person-relation-tag tag" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</span>`:''}${about?`<span class="testimonial-about-badge">About: ${escapeHtml(about)}</span>`:''}</div></div></div><div class="testimonial-content">${formatTruncatedDesc(fb)}</div></article>`;
-}
-async function loadTestimonials() {
-  const g = document.getElementById('testimonialsGrid'); if(!g) return;
-  let items = [];
-  try {
-    const { data, error } = await db.from('testimonials').select('*').eq('published', true).order('sort_order', { ascending: true });
-    if (!error && Array.isArray(data)) items = data;
-  } catch { items = []; }
-  allTesti = items || [];
-  g.innerHTML = allTesti.length ? allTesti.map(testiCardHtml).join('') : '<div style="grid-column:1/-1;padding:40px;text-align:center;color:var(--muted)">No testimonials yet.</div>';
-  window.updateSearchIndex?.();
-}
-
-/* ---- CV SYSTEM ---- */
-let allCvs = []; let curCv = null;
-function renderCvList() {
-  const c = document.getElementById('cvListContainer'); if(!c) return;
-  if(!allCvs.length) { c.innerHTML = '<div style="text-align:center;padding:24px;color:var(--muted);">No CV documents available.</div>'; return; }
-  c.innerHTML = allCvs.map((cv, i) => { const pwd = String(cv.password ?? '').trim(); const prot = pwd !== '0' && pwd !== '' && pwd !== 'null'; return `<div class="cv-item"><div class="cv-item-left"><div class="cv-item-icon">📄</div><div class="cv-item-info"><h4 class="cv-item-title">${escapeHtml(cv.title)}</h4><span class="cv-item-badge ${prot?'protected':'free'}">${prot?'🔒 Password Protected':'✓ Direct Download'}</span></div></div><button type="button" class="cv-download-btn" data-cv-index="${i}" aria-label="Download ${escapeHtml(cv.title)}"><span style="font-size:1.25rem;">↓</span></button></div>`; }).join('');
-}
-async function loadCvs() {
-  try {
-    const { data, error } = await db.from('cvs').select('*').order('sort_order', { ascending: true });
-    if (error) throw error;
-    allCvs = data || [];
-    renderCvList();
+    const rows = await fetchPublishedCollection(name, 100);
+    if (Array.isArray(rows) && rows.length > 0) return rows;
   } catch (err) {
-    console.warn('Error loading CVs:', err);
+    console.warn(`Using initial content for ${name}:`, err.message);
   }
-}
-function openCvModal() { const m = document.getElementById('cvModal'); if(!m) return; document.getElementById('cvStepList').style.display='block'; document.getElementById('cvStepPassword').style.display='none'; renderCvList(); m.classList.add('open'); m.setAttribute('aria-hidden','false'); document.body.style.overflow='hidden'; loadCvs(); }
-function closeCvModal() { const m = document.getElementById('cvModal'); if(!m) return; m.classList.remove('open'); m.setAttribute('aria-hidden','true'); document.body.style.overflow=''; curCv = null; }
-function handleCvDl(i) {
-  const cv = allCvs[i]; if(!cv) return;
-  const pwd = String(cv.password ?? '').trim(); const prot = pwd !== '0' && pwd !== '' && pwd !== 'null';
-  if(!prot) { if(cv.download_link) openExternalUrl(cv.download_link); return; }
-  curCv = cv; document.getElementById('cvStepList').style.display='none'; document.getElementById('cvStepPassword').style.display='block';
-  document.getElementById('cvPasswordTitle').textContent = cv.title || 'Enter CV Password';
-  document.getElementById('cvPasswordSubtitle').textContent = `"${cv.title||'This CV'}" is protected with a password. Please enter the password to download.`;
-  const pi = document.getElementById('cvPasswordInput'); if(pi) { pi.value=''; pi.type='password'; setTimeout(() => pi.focus(), 60); }
-  const err = document.getElementById('cvPasswordError'); if(err) { err.style.display='none'; err.textContent=''; }
-}
-function verifyCvPw() {
-  if(!curCv) return;
-  const input = document.getElementById('cvPasswordInput'); const err = document.getElementById('cvPasswordError');
-  const entered = String(input?.value||'').trim(); const expected = String(curCv.password ?? '').trim();
-  if(entered === expected) { if(err) err.style.display='none'; if(curCv.download_link) openExternalUrl(curCv.download_link); closeCvModal(); }
-  else { if(err){err.style.display='block';err.textContent='❌ Incorrect password. Please try again or contact Fahim.';} input?.select(); input?.focus(); }
-}
-function initCvModal() {
-  renderCvList();
-  document.addEventListener('click', e => {
-    const trig = e.target.closest('#openCvModalBtn, .open-cv-modal-btn, [data-action="download-cv"], a[href="#cv-download"], a[href="#download-cv"]');
-    if(trig) { e.preventDefault(); openCvModal(); return; }
-    const dl = e.target.closest('.cv-download-btn'); if(dl && dl.dataset.cvIndex !== undefined) { e.preventDefault(); handleCvDl(parseInt(dl.dataset.cvIndex,10)); return; }
-  });
-  document.getElementById('cvModalClose')?.addEventListener('click', closeCvModal);
-  document.getElementById('cvModalOverlay')?.addEventListener('click', closeCvModal);
-  document.getElementById('cvBackToListBtn')?.addEventListener('click', () => { document.getElementById('cvStepList').style.display='block'; document.getElementById('cvStepPassword').style.display='none'; curCv = null; });
-  document.getElementById('cvPasswordForm')?.addEventListener('submit', e => { e.preventDefault(); verifyCvPw(); });
-  const tb = document.getElementById('cvTogglePasswordVisibility'); const pi = document.getElementById('cvPasswordInput');
-  if(tb && pi) tb.addEventListener('click', () => { if(pi.type==='password'){pi.type='text';tb.textContent='🙈';} else {pi.type='password';tb.textContent='👁';} });
-  document.getElementById('cvContactRedirectBtn')?.addEventListener('click', e => { e.preventDefault(); const cn = curCv?curCv.title:'Curriculum Vitae'; closeCvModal(); document.getElementById('contact')?.scrollIntoView({behavior:'smooth'}); setTimeout(() => { const sf = document.getElementById('subject'); const mf = document.getElementById('message'); if(sf) sf.value = `Request Access Password: ${cn}`; if(mf && !mf.value.trim()) mf.value = `Hi Fahim,\n\nI would like to request the password to download your "${cn}".\n\nThank you!`; document.getElementById('name')?.focus(); }, 400); });
-  document.addEventListener('keydown', e => { if(e.key==='Escape') { const m = document.getElementById('cvModal'); if(m && m.classList.contains('open')) closeCvModal(); } });
+  return (INITIAL_SEED_DATA[fallbackKey || name] || []).map((row, idx) => ({
+    id: `fallback-${name}-${idx + 1}`,
+    ...row
+  }));
 }
 
-/* ---- BACKGROUND AUDIO ---- */
-function initAudio() {
-  const a = document.getElementById('bgMusic'); if(!a || !a.getAttribute('src')) return;
-  a.loop = true; a.volume = 0.45; let started = false;
-  const tryPlay = () => { if(started) return; a.play()?.then(() => { started = true; ['click','touchstart','scroll','keydown'].forEach(e => { window.removeEventListener(e,tryPlay); document.removeEventListener(e,tryPlay); }); }).catch(() => {}); };
-  tryPlay(); ['click','touchstart','scroll','keydown'].forEach(e => { window.addEventListener(e,tryPlay,{passive:true}); document.addEventListener(e,tryPlay,{passive:true}); });
+async function hydrateSiteData() {
+  const [resources, gallery, projects, blogs, services, achievements, testimonials, cvs] = await Promise.all([
+    loadCollectionWithFallback('resources'),
+    loadCollectionWithFallback('gallery_photos'),
+    loadCollectionWithFallback('projects'),
+    loadCollectionWithFallback('blog_posts'),
+    loadCollectionWithFallback('services'),
+    loadCollectionWithFallback('achievements'),
+    loadCollectionWithFallback('testimonials'),
+    loadCollectionWithFallback('cvs')
+  ]);
+
+  state.resources = resources;
+  state.gallery = gallery;
+  state.projects = projects;
+  state.blogs = blogs;
+  state.services = services;
+  state.achievements = achievements;
+  state.testimonials = testimonials;
+  state.cvs = cvs;
+
+  renderResources();
+  renderCvs();
+  renderGallery();
+  renderProjects();
+  renderBlogs();
+  renderAchievements();
+  renderServices();
+  renderTestimonials();
 }
 
-/* ---- MAIN INIT ---- */
-async function initSite() {
-  initUI(); initSearch(); initContactForm();
-  ['blogGrid','galleryGrid','servicesGrid','achievementsGrid','projectsGrid','testimonialsGrid'].forEach(id => {
-    const g = document.getElementById(id); if(!g) return;
-    const cnt = id==='galleryGrid'?8 : id==='blogGrid'?4 : 6;
-    g.innerHTML = Array.from({length:cnt}, () => id==='galleryGrid' ? '<div style="border-radius:18px;aspect-ratio:1/1;background:linear-gradient(90deg,var(--surface2) 25%,var(--border) 50%,var(--surface2) 75%);background-size:200% 100%;animation:shimmer 1.4s infinite;border:1px solid var(--border);"></div>' : '<div class="skeleton-card"><div class="skeleton-line icon"></div><div class="skeleton-line medium"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>').join('');
-  });
-  await Promise.allSettled([ loadBlog(), loadGallery(), loadServices(), loadAchievements(), loadProjects(), loadTestimonials(), loadCvs() ]);
-  window.refreshReveal?.(); initCvModal();
+/* ---- BOOT ---- */
+document.addEventListener('DOMContentLoaded', () => {
+  const yr = document.getElementById('footerYear');
+  if (yr) yr.textContent = String(new Date().getFullYear());
 
-  // Content Modal (Blog) Close Handlers
-  document.getElementById('contentModalClose')?.addEventListener('click', closeContentModal);
-  document.getElementById('contentModal')?.addEventListener('click', e => {
-    if (e.target.id === 'contentModal') closeContentModal();
-  });
+  initTheme();
+  initNavigation();
+  initSearch();
+  initForms();
+  attachImageFallbacks(document);
 
-  // Project Modal Close Handlers
-  document.getElementById('projectModalClose')?.addEventListener('click', closeProjectModal);
-  document.getElementById('projectModalOverlay')?.addEventListener('click', closeProjectModal);
-  document.getElementById('projectModalCloseBtn')?.addEventListener('click', closeProjectModal);
-
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      closeContentModal();
-      closeProjectModal();
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.seg-more-wrap')) {
+      closeAllFilterMenus();
     }
   });
-}
 
-window.addEventListener('DOMContentLoaded', async () => {
-  const percentEl = document.getElementById('preloaderPercent');
-  const fillEl = document.getElementById('preloaderBarFill');
+  document.getElementById('resourceSearchInput')?.addEventListener('input', (e) => {
+    state.filters.resourceQuery = e.target.value;
+    renderResources();
+  });
 
-  let currentProgress = 0;
-  let targetProgress = 25;
-  let isDone = false;
+  document.getElementById('galleryMoreBtn')?.addEventListener('click', () => {
+    state.galleryLimit += 6;
+    renderGallery();
+  });
 
-  // Smooth continuous progress ticker that NEVER freezes
-  const progressTicker = setInterval(() => {
-    if (!isDone) {
-      if (currentProgress < targetProgress) {
-        const delta = Math.max(1, Math.ceil((targetProgress - currentProgress) * 0.16));
-        currentProgress += delta;
-      } else if (currentProgress < 94) {
-        // Continuous gentle creep so it never stops moving even during slower network
-        currentProgress += 1;
-      }
-    } else {
-      // Rapid silky glide straight to 100%
-      currentProgress = Math.min(100, currentProgress + 5);
-      if (currentProgress >= 100) {
-        clearInterval(progressTicker);
-      }
-    }
+  document.getElementById('lightboxCloseBtn')?.addEventListener('click', closeLightbox);
+  document.getElementById('lightboxPrevBtn')?.addEventListener('click', () => openLightbox(state.lightboxIndex - 1));
+  document.getElementById('lightboxNextBtn')?.addEventListener('click', () => openLightbox(state.lightboxIndex + 1));
+  document.getElementById('galleryLightbox')?.addEventListener('click', (e) => {
+    if (e.target.id === 'galleryLightbox' || e.target.classList.contains('lightbox-stage')) closeLightbox();
+  });
 
-    if (percentEl) percentEl.textContent = currentProgress;
-    if (fillEl) fillEl.style.width = currentProgress + '%';
-  }, 24);
-
-  const setTarget = (val) => {
-    targetProgress = Math.max(targetProgress, Math.min(96, val));
-  };
-
-  try {
-    setTarget(35);
-    db = await initSupabase();
-    if (!db && typeof getSupabase === 'function') {
-      db = getSupabase();
-    }
-    initAudio();
-    setTarget(58);
-
-    await loadSections();
-    await initScriptConfig();
-    setTarget(82);
-
-    await initSite();
-    setTarget(96);
-  } catch(error) {
-    console.warn('Initialization notice:', error);
+  document.getElementById('detailModalClose')?.addEventListener('click', closeDetailModal);
+  document.getElementById('detailModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'detailModal') closeDetailModal();
+  });
+  document.getElementById('detailCopyLinkBtn')?.addEventListener('click', async () => {
     try {
-      await loadSections();
-      await initScriptConfig();
-      await initSite();
-    } catch(e) {}
-  } finally {
-    isDone = true;
-    targetProgress = 100;
+      await navigator.clipboard.writeText(state.activeShareUrl || window.location.href);
+      showToast('Link copied');
+    } catch {
+      showToast('Could not copy link');
+    }
+  });
 
-    // Check when progress visually reaches 100%
-    const finalizeTimer = setInterval(() => {
-      if (currentProgress >= 100) {
-        clearInterval(finalizeTimer);
+  document.getElementById('bookingModalClose')?.addEventListener('click', closeBookingModal);
+  document.getElementById('bookingCancelBtn')?.addEventListener('click', closeBookingModal);
+  document.getElementById('bookingModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'bookingModal') closeBookingModal();
+  });
 
-        setTimeout(() => {
-          const pl = document.getElementById('dentalPreloader');
-          if (pl && !pl.classList.contains('loaded')) {
-            pl.classList.add('loaded');
-            setTimeout(() => { pl.style.display = 'none'; }, 450);
-          }
-        }, 120);
-      }
-    }, 20);
-  }
+  hydrateSiteData();
 });
