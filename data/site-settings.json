@@ -1,0 +1,16 @@
+{
+  "menuVisibility": {
+    "home": true,
+    "about": false,
+    "journey": false,
+    "achievements": false,
+    "cv": false,
+    "gallery": false,
+    "blog": false,
+    "projects": false,
+    "services": false,
+    "testimonials": false,
+    "contact": true
+  },
+  "updatedAt": "2026-11-21T22:10:56.585Z"
+}

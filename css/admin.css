@@ -713,3 +713,216 @@ a {
     gap: 2px;
   }
 }
+
+/* Menu Visibility Control Panel */
+.menu-visibility-wrap {
+  padding: 22px;
+}
+
+.menu-visibility-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--admin-border);
+}
+
+.menu-visibility-note {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--admin-muted);
+  max-width: 560px;
+  line-height: 1.5;
+}
+
+.menu-visibility-presets {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.menu-preset-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--admin-border);
+  background: var(--admin-surface2);
+  color: var(--admin-text);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.menu-preset-btn:hover:not(:disabled) {
+  border-color: var(--admin-primary);
+  color: var(--admin-primary);
+}
+
+.menu-preset-btn.primary {
+  background: var(--admin-primary);
+  color: #fff;
+  border-color: var(--admin-primary);
+}
+
+.menu-preset-btn.primary:hover:not(:disabled) {
+  background: var(--admin-primary-hover);
+  color: #fff;
+}
+
+.menu-preset-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.menu-visibility-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.menu-toggle-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--admin-border);
+  background: var(--admin-bg);
+  transition: border-color 0.2s ease, background 0.2s ease, opacity 0.2s ease;
+}
+
+.menu-toggle-card.is-visible {
+  border-color: color-mix(in srgb, var(--admin-success) 45%, var(--admin-border));
+  background: color-mix(in srgb, var(--admin-success) 6%, var(--admin-surface));
+}
+
+.menu-toggle-card.is-hidden {
+  opacity: 0.88;
+}
+
+.menu-toggle-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.menu-toggle-title {
+  font-size: 0.95rem;
+  font-weight: 750;
+  color: var(--admin-text);
+}
+
+.menu-toggle-desc {
+  font-size: 0.78rem;
+  color: var(--admin-muted);
+  line-height: 1.35;
+}
+
+.menu-toggle-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.menu-toggle-badge {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 750;
+}
+
+.menu-toggle-badge.visible {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.menu-toggle-badge.hidden {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+[data-theme="dark"] .menu-toggle-badge.visible {
+  background: rgba(22, 163, 74, 0.2);
+  color: #4ade80;
+}
+
+[data-theme="dark"] .menu-toggle-badge.hidden {
+  background: rgba(220, 38, 38, 0.2);
+  color: #f87171;
+}
+
+.admin-switch {
+  position: relative;
+  display: inline-block;
+  width: 46px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.admin-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.admin-switch-slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background: #cbd5e1;
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+[data-theme="dark"] .admin-switch-slider {
+  background: #334155;
+}
+
+.admin-switch-slider::before {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease;
+}
+
+.admin-switch input:checked + .admin-switch-slider {
+  background: var(--admin-success);
+}
+
+.admin-switch input:checked + .admin-switch-slider::before {
+  transform: translateX(20px);
+}
+
+.admin-switch input:focus-visible + .admin-switch-slider {
+  box-shadow: 0 0 0 3px var(--admin-primary-glow);
+}
+
+.admin-switch input:disabled + .admin-switch-slider {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+@media (max-width: 768px) {
+  .menu-visibility-wrap {
+    padding: 14px;
+  }
+
+  .menu-visibility-grid {
+    grid-template-columns: 1fr;
+  }
+}
